@@ -89,7 +89,11 @@ bun run web:preview  # smoke-test the lyrics render, sync, controls
   depend on the extension's version — an upstream bump needs no change there.
   The extension itself (`src/`) may keep its own `/query` client; the web build
   does not use it. If the API ships a new version, update `web/src/lyrics/fetch.ts`
-  and `web/server/proxy.mjs` together.
+  and `web/server/proxy.mjs` together. The reference is at
+  https://developers.spicylyrics.org/docs (one-file version:
+  https://developers.spicylyrics.org/llms-full.txt). Credits are a condition of
+  use: always show the provider, and for `source: "spicy_lyrics"` link the
+  uploader and maker through their `url`.
 
 ## Finish
 

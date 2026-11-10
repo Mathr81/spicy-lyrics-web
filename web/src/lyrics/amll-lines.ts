@@ -32,7 +32,9 @@ export function toLines(data: any, romanize: boolean): LyricLine[] {
     timed: { StartTime: number; EndTime: number },
     isBG: boolean,
     isDuet: boolean,
-    romanLyric = ""
+    romanLyric = "",
+    // The API sends a translation only when the source carries one.
+    translatedLyric = ""
   ) => {
     if (!words.some((w) => w.word.trim())) return;
     const startTime = ms(timed.StartTime);
@@ -42,7 +44,7 @@ export function toLines(data: any, romanize: boolean): LyricLine[] {
       endTime: Math.max(startTime, ms(timed.EndTime)),
       isBG,
       isDuet,
-      translatedLyric: "",
+      translatedLyric,
       romanLyric,
     });
   };
@@ -51,14 +53,14 @@ export function toLines(data: any, romanize: boolean): LyricLine[] {
     const isDuet = l?.OppositeAligned === true;
     if (data.Type === "Syllable") {
       if (!Array.isArray(l?.Lead?.Syllables)) continue;
-      push(toWords(l.Lead.Syllables, romanize), l.Lead, false, isDuet);
+      push(toWords(l.Lead.Syllables, romanize), l.Lead, false, isDuet, "", l.Lead.TranslatedText ?? "");
       for (const bg of Array.isArray(l.Background) ? l.Background : []) {
-        if (Array.isArray(bg?.Syllables)) push(toWords(bg.Syllables, romanize), bg, true, isDuet);
+        if (Array.isArray(bg?.Syllables)) push(toWords(bg.Syllables, romanize), bg, true, isDuet, "", bg.TranslatedText ?? "");
       }
     } else if (data.Type === "Line") {
       const startTime = ms(l.StartTime);
       const word = { word: String(l.Text ?? ""), startTime, endTime: Math.max(startTime, ms(l.EndTime)) };
-      push([word], l, false, isDuet, romanize ? (l.TransliteratedText ?? "") : "");
+      push([word], l, false, isDuet, romanize ? (l.TransliteratedText ?? "") : "", l.TranslatedText ?? "");
     }
   }
   return lines;

@@ -80,6 +80,9 @@ export const CleanupMediaBox = (): void => {};
 
 export const SetControlsDragLock = (_locked: boolean): void => {};
 
+// The browser runs no animated exit, so a close is never in flight.
+export const IsFullscreenClosing = (): boolean => false;
+
 const syncOpen = () => {
   Fullscreen.IsOpen = !!fullscreenElement();
 };

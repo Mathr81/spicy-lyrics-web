@@ -21,14 +21,11 @@ function profileUrl(who: Contributor): string | null {
   return null;
 }
 
+// Same markup as the original (the credits CSS keys on these classes), with
+// a plain link in place of the Spicetify button and tooltip.
 function profileSection(type: "Maker" | "Uploader", label: string, who: Contributor): HTMLElement {
   const wrapper = document.createElement("span");
   wrapper.classList.add(type);
-  const inner = document.createElement("span");
-
-  const labelSpan = document.createElement("span");
-  labelSpan.style.opacity = "0.5";
-  labelSpan.textContent = `${label} `;
 
   const url = profileUrl(who);
   const profile = document.createElement(url ? "a" : "span");
@@ -37,27 +34,27 @@ function profileSection(type: "Maker" | "Uploader", label: string, who: Contribu
     profile.href = url;
     profile.target = "_blank";
     profile.rel = "noopener noreferrer";
-    profile.style.color = "inherit";
   }
-  profile.append("@");
-  const name = document.createElement("span");
-  name.textContent = who.username ?? "";
-  profile.appendChild(name);
 
   if (who.avatar) {
-    const avatarWrapper = document.createElement("span");
     const img = document.createElement("img");
     img.src = who.avatar;
-    img.alt = `${who.username}'s avatar`;
+    img.alt = ""; // the name is right beside it
     img.onerror = () => {
       img.style.display = "none";
     };
-    avatarWrapper.appendChild(img);
-    profile.appendChild(avatarWrapper);
+    profile.appendChild(img);
   }
 
-  inner.append(labelSpan, profile);
-  wrapper.appendChild(inner);
+  const role = document.createElement("span");
+  role.classList.add("SongInfoRole");
+  role.textContent = label;
+  const name = document.createElement("span");
+  name.classList.add("SongInfoName");
+  name.textContent = `@${who.username ?? ""}`;
+  profile.append(role, " ", name);
+
+  wrapper.appendChild(profile);
   return wrapper;
 }
 
@@ -67,10 +64,13 @@ export function ApplyIsByCommunity(data: any, container: HTMLElement): void {
   const info = document.createElement("div");
   info.classList.add("SongInfo");
 
-  const intro = document.createElement("span");
-  intro.style.opacity = "0.5";
-  intro.textContent = "These lyrics have been provided by our community";
-  info.appendChild(intro);
+  const note = document.createElement("span");
+  note.classList.add("SongInfoNote");
+  note.textContent = "These lyrics have been provided by our community";
+  const lead = document.createElement("span");
+  lead.classList.add("SongInfoLead");
+  lead.textContent = "Community lyrics";
+  info.append(note, lead);
 
   const maker: Contributor | undefined = data.TTMLUploadMetadata?.Maker;
   const uploader: Contributor | undefined = data.TTMLUploadMetadata?.Uploader;

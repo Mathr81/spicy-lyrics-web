@@ -73,3 +73,14 @@ test("unsynced or malformed payloads give no lines", () => {
   expect(toLines({ Type: "Syllable" }, false)).toEqual([]);
   expect(toLines({ Type: "Syllable", Content: [{}, { Lead: {} }] }, false)).toEqual([]);
 });
+
+test("a translation from the API reaches AMLL's translated line", () => {
+  const syllable = {
+    Type: "Syllable",
+    Content: [{ Lead: { StartTime: 1, EndTime: 2, Syllables: [syl("hola", 1, 2)], TranslatedText: "hello" } }],
+  };
+  expect(toLines(syllable, false)[0].translatedLyric).toBe("hello");
+  const line = { Type: "Line", Content: [{ Text: "hola", StartTime: 1, EndTime: 2, TranslatedText: "hello" }] };
+  expect(toLines(line, false)[0].translatedLyric).toBe("hello");
+  expect(toLines({ Type: "Line", Content: [{ Text: "hi", StartTime: 1, EndTime: 2 }] }, false)[0].translatedLyric).toBe("");
+});

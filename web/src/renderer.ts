@@ -3,7 +3,7 @@
 // `lyrics:apply` scroll-init that PageView normally owns) and exposes helpers to
 // update the NowBar metadata and show notices.
 import { setPageContainer } from "./shim/PageView.ts";
-import { $lyricsContainerExists } from "@src/utils/stores.ts";
+import { $creditsFollowLastLine, $duetLinePadding, $lyricsContainerExists } from "@src/utils/stores.ts";
 import Global from "@src/components/Global/Global.ts";
 import { ScrollingIntervalTime } from "@src/utils/Lyrics/lyrics.ts";
 import { IntervalManager } from "@src/utils/IntervalManager.ts";
@@ -24,7 +24,11 @@ import {
   ShowLyricsSkeleton,
   HideLyricsSkeleton,
 } from "@src/utils/Lyrics/LyricsSkeleton.ts";
-import { ApplyExperimentClasses, onExperimentChange } from "@src/utils/experiments.ts";
+import {
+  ApplyExperimentClasses,
+  onExperimentChange,
+  onExperimentDefinitionChange,
+} from "@src/utils/experiments.ts";
 import type { SimpleTrack } from "./spotify/api.ts";
 import { enableLineSeek } from "./lineseek.ts";
 import { syncAppleChrome } from "./lyrics/apply.ts";
@@ -89,6 +93,10 @@ export function buildPage(root: HTMLElement): HTMLElement {
   // progress bar…) are kept in sync here, as the extension's PageView does.
   ApplyExperimentClasses(el);
   onExperimentChange(() => ApplyExperimentClasses(el));
+  onExperimentDefinitionChange(() => ApplyExperimentClasses(el));
+  // Settings the engine CSS reads as page classes, kept in sync as PageView does.
+  $duetLinePadding.subscribe((v) => el.classList.toggle("DuetLinePadding", v));
+  $creditsFollowLastLine.subscribe((v) => el.classList.toggle("CreditsFollowLastLine", v));
 
   page = el;
   setPageContainer(el);

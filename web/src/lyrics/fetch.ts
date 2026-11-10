@@ -7,6 +7,9 @@
 // to a browser, so the page sends no key of its own unless a *publishable* one
 // (`sl_pk_…`) is configured for calling the API directly.
 //
+// `{trackId}` may also be an ISRC or an Apple Music id; the page always sends
+// the Spotify id, which finds community syncs the others can miss.
+//
 // The API's `Body` already has the engine's shape (Type / Content / Lead /
 // Syllables / Background, times in seconds); `toEngineShape` only renames the
 // two fields the Applyer reads under older names.
