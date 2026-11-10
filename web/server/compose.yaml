@@ -1,31 +1,25 @@
 # Run the proxy on a VPS or home server:
 #
 #   cd web/server
-#   cp .env.example .env     # put your SPICY_API_KEY in it
+#   cp .env.example .env     # put your SPICY_API_KEY (sl_sk_…) in it
 #   docker compose up -d
 #
-# Then point the web app at it: build with
-# VITE_LYRICS_API=https://lyrics.example.com (see web/README.md).
+# Then build the web app with VITE_LYRICS_API=https://lyrics.example.com
+# (see web/README.md).
 #
-# One container, no dependencies, no database. The image is node:22-alpine plus
-# three source files; at rest the proxy holds a lyric cache and a few counters.
+# One container, no dependencies, no database. At rest it holds your API key
+# (from .env) and a lyric cache.
 #
-# NO PORT IS PUBLISHED ON THE HOST. The container joins the reverse proxy's own
-# Docker network (Nginx Proxy Manager's `npm_default` by default) and is reached
-# there by container name. Nothing about it is listening on the machine's
-# interfaces, which is what you want for a service that spends your API key's
-# request window.
+# NO PORT IS PUBLISHED ON THE HOST. The container joins the reverse proxy's
+# Docker network (`npm_default` by default) and is reached there by name.
 #
-# In Nginx Proxy Manager → Proxy Hosts → Add:
+# Nginx Proxy Manager → Proxy Hosts → Add:
 #   Forward Hostname / IP:  spicy-lyrics-proxy
-#   Forward Port:           8787          <- or whatever PORT you set in .env
-#   (+ request a TLS certificate — the page needs HTTPS, see web/README.md)
+#   Forward Port:           8787   <- or the PORT set in .env
+#   (+ TLS certificate, the page needs HTTPS)
 #
-# Changing the port: set PORT=8987 in .env and `docker compose up -d`. Nothing
-# else to edit — the server, the healthcheck and the `expose` below all read it.
-# Then point NPM's Forward Port at the same number. Since no port is published on
-# the host, this only matters if 8787 collides with another container ON THE
-# REVERSE PROXY'S NETWORK; it cannot collide with anything on the host itself.
+# Changing the port: set PORT=8987 in .env, `docker compose up -d`, then use
+# the same number as NPM's Forward Port.
 
 services:
   proxy:
@@ -34,29 +28,24 @@ services:
     container_name: spicy-lyrics-proxy
     restart: unless-stopped
 
-    # Reachable only from the reverse proxy's network, on this port. `expose`
-    # publishes nothing — it documents the port for whoever reads this file.
+    # Documents the port; publishes nothing.
     expose:
       - "${PORT:-8787}"
 
-    # Not using a reverse proxy in Docker? Uncomment to publish the port on the
-    # host instead, and keep the 127.0.0.1 — see the note at the top.
+    # Not using a reverse proxy in Docker? Uncomment to publish on the host.
     #ports:
     #  - "127.0.0.1:${PORT:-8787}:${PORT:-8787}"
 
     networks:
       - reverse-proxy
+      - tunnel-net   # only if your SOCKS5 tunnel runs in Docker (PROXY_URL)
 
     env_file: .env
 
-    # The lyric cache. Losing it costs one re-fetch per song,
-    # nothing more, but keeping it means a restart is free.
+    # Lyric cache. Losing it costs one re-fetch per song, nothing more.
     volumes:
       - state:/state
 
-    # Nothing is written outside /state, so the rest of the filesystem can be
-    # read-only — one less thing a compromised dependency could touch (there are
-    # no dependencies, but the proxy does parse network input).
     read_only: true
     tmpfs:
       - /tmp:size=8m
@@ -65,12 +54,9 @@ services:
     cap_drop:
       - ALL
 
-    # Small by nature: idle it sits around 60-80 MB RSS. The limit is a
-    # backstop against a leak eating a small VPS, not a tuning knob.
     mem_limit: 192m
     pids_limit: 128
 
-    # Without this a long-running container's logs grow until the disk is full.
     logging:
       driver: json-file
       options:
@@ -78,13 +64,13 @@ services:
         max-file: "3"
 
 networks:
-  # Nginx Proxy Manager's network, created by ITS compose file, not this one —
-  # hence `external`. Override the name in .env if yours differs (Docker derives
-  # it from the directory the reverse proxy's compose file lives in, so it is
-  # `npm_default` for a stack in `npm/`, `nginx-proxy-manager_default` for one
-  # in `nginx-proxy-manager/`, …). Check with: docker network ls
+  # Created by NPM's own compose file, hence `external`. Check the name with
+  # `docker network ls` and override PROXY_NETWORK in .env if needed.
   reverse-proxy:
     name: ${PROXY_NETWORK:-npm_default}
+    external: true
+  tunnel-net:
+    name: tunnel-net
     external: true
 
 volumes:
