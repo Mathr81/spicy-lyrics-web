@@ -27,6 +27,10 @@ export const SCOPES: string[] = [
   "user-read-playback-state",
   "user-modify-playback-state",
   "user-read-currently-playing",
+  // The music panel's recent and liked tracks. Sessions from before these were
+  // asked for lack them, and the panel offers to sign in again.
+  "user-read-recently-played",
+  "user-library-read",
 ];
 
 // Lyrics API base: the bundled proxy (web/server/), which holds the Spicy Lyrics

@@ -21,6 +21,8 @@ import {
   setShuffle as apiSetShuffle,
   setRepeat as apiSetRepeat,
   addToQueue as apiAddToQueue,
+  playContext as apiPlayContext,
+  setVolume as apiSetVolume,
   type SimpleTrack,
   type RepeatMode,
 } from "./api.ts";
@@ -34,10 +36,17 @@ export interface AdapterSnapshot {
   isPlaying: boolean;
   positionMs: number;
   deviceName: string | null;
+  deviceId: string | null;
+  /** 0–100, null where the device can't say or be set. */
+  volume: number | null;
   mode: PlaybackMode;
   shuffle: boolean;
   repeat: RepeatMode;
+  contextUri: string | null;
 }
+
+/** What the page calls the tab once it plays through the Web Playback SDK. */
+export const THIS_BROWSER = "Ce navigateur";
 
 type UpdateListener = (snap: AdapterSnapshot) => void;
 
@@ -57,6 +66,8 @@ let lastDeviceId: string | null = null;
 // say otherwise are Spotify catching up, not news.
 let intentUntil = 0;
 const INTENT_HOLD_MS = 2000;
+// Likewise after a seek: polls still reporting the old position are stale.
+let seekUntil = 0;
 const errorListeners = new Set<(message: string) => void>();
 let sdkPollTimer: number | null = null;
 const listeners = new Set<UpdateListener>();
@@ -65,9 +76,12 @@ let last: AdapterSnapshot = {
   isPlaying: false,
   positionMs: 0,
   deviceName: null,
+  deviceId: null,
+  volume: null,
   mode: "connect",
   shuffle: false,
   repeat: "off",
+  contextUri: null,
 };
 
 function repeatFromMode(m: number | undefined): RepeatMode {
@@ -165,8 +179,22 @@ function sdkTrackToSimple(t: any): SimpleTrack | null {
     })),
     cover: t.album?.images?.[0]?.url ?? null,
     durationMs: t.duration_ms ?? 0,
+    albumId: t.album?.uri?.split(":")[2] ?? null,
   };
 }
+
+const sdkSnapshot = (state: any): AdapterSnapshot => ({
+  track: sdkTrackToSimple(state.track_window?.current_track),
+  isPlaying: !state.paused,
+  positionMs: state.position ?? 0,
+  deviceName: THIS_BROWSER,
+  deviceId: sdkDeviceId,
+  volume: last.volume,
+  mode: "sdk",
+  shuffle: !!state.shuffle,
+  repeat: repeatFromMode(state.repeat_mode),
+  contextUri: state.context?.uri ?? null,
+});
 
 async function initSdk(): Promise<boolean> {
   await loadSdkScript();
@@ -214,15 +242,7 @@ async function initSdk(): Promise<boolean> {
 
     sdkPlayer.addListener("player_state_changed", (state: any) => {
       if (!state) return;
-      emit({
-        track: sdkTrackToSimple(state.track_window?.current_track),
-        isPlaying: !state.paused,
-        positionMs: state.position ?? 0,
-        deviceName: "This browser",
-        mode: "sdk",
-        shuffle: !!state.shuffle,
-        repeat: repeatFromMode(state.repeat_mode),
-      });
+      emit(sdkSnapshot(state));
     });
 
     void sdkPlayer.connect();
@@ -231,19 +251,8 @@ async function initSdk(): Promise<boolean> {
     sdkPollTimer = window.setInterval(async () => {
       const startedAt = performance.now();
       const state = await sdkPlayer.getCurrentState();
-      if (!state) return;
-      emit(
-        {
-          track: sdkTrackToSimple(state.track_window?.current_track),
-          isPlaying: !state.paused,
-          positionMs: state.position ?? 0,
-          deviceName: "This browser",
-          mode: "sdk",
-          shuffle: !!state.shuffle,
-          repeat: repeatFromMode(state.repeat_mode),
-        },
-        sampleMidpoint(startedAt)
-      );
+      if (!state || performance.now() < seekUntil) return;
+      emit(sdkSnapshot(state), sampleMidpoint(startedAt));
     }, 1000);
   });
 }
@@ -264,6 +273,7 @@ async function pollMirror(): Promise<void> {
     ) {
       return;
     }
+    if (!clock && performance.now() < seekUntil) return;
     if (snap) {
       emit(
         {
@@ -271,9 +281,12 @@ async function pollMirror(): Promise<void> {
           isPlaying: snap.isPlaying,
           positionMs: snap.progressMs,
           deviceName: snap.deviceName,
+          deviceId: snap.deviceId,
+          volume: snap.volume,
           mode: "connect",
           shuffle: snap.shuffle,
           repeat: snap.repeat,
+          contextUri: snap.contextUri,
           ...clock,
         },
         clock ? undefined : sampleMidpoint(startedAt)
@@ -288,9 +301,12 @@ async function pollMirror(): Promise<void> {
         isPlaying: false,
         positionMs: 0,
         deviceName: null,
+        deviceId: null,
+        volume: null,
         mode: "connect",
         shuffle: false,
         repeat: "off",
+        contextUri: null,
       });
     }
   } catch (err) {
@@ -300,6 +316,7 @@ async function pollMirror(): Promise<void> {
 
 function startConnectPolling(): void {
   void pollMirror();
+  if (connectTimer) window.clearInterval(connectTimer);
   connectTimer = window.setInterval(pollMirror, 1000);
   linkNativeSession();
 }
@@ -380,6 +397,38 @@ export async function play(uri: string): Promise<void> {
   await apiPlayTrack(uri, targetDevice());
 }
 
+/** Play an album, playlist or artist. Throws when Spotify refuses. */
+export async function playContext(uri: string): Promise<void> {
+  await apiPlayContext(uri, targetDevice());
+}
+
+/** 0–100 on the device playing. Shown at once; Spotify follows. */
+export async function setVolume(percent: number): Promise<void> {
+  last = { ...last, volume: percent };
+  for (const l of listeners) l(last);
+  if (mode === "sdk" && sdkPlayer) await sdkPlayer.setVolume(percent / 100);
+  else await apiSetVolume(percent, lastDeviceId);
+}
+
+/** Move playback to another Spotify Connect device. */
+export async function moveTo(deviceId: string): Promise<void> {
+  if (mode === "sdk" && deviceId !== sdkDeviceId) {
+    // Back to mirroring: this tab stops being the player.
+    mode = "connect";
+    if (sdkPollTimer) window.clearInterval(sdkPollTimer);
+    sdkPollTimer = null;
+    sdkPlayer?.disconnect();
+    sdkPlayer = null;
+    sdkDeviceId = null;
+    await transferPlayback(deviceId, true);
+    startConnectPolling();
+    return;
+  }
+  lastDeviceId = deviceId;
+  await transferPlayback(deviceId, true);
+  void pollMirror();
+}
+
 /** Add this track to the queue. Throws when Spotify refuses. */
 export async function queueTrack(uri: string): Promise<void> {
   await apiAddToQueue(uri, targetDevice());
@@ -420,13 +469,15 @@ async function setMirrorPlaying(playing: boolean): Promise<void> {
 }
 
 export async function seekTo(positionMs: number): Promise<void> {
+  // Shown at once, and held while Spotify catches up: a poll answered before
+  // the seek landed would otherwise throw the bar and the lyrics back.
+  emit({ ...last, positionMs });
+  seekUntil = performance.now() + INTENT_HOLD_MS;
   if (mode === "sdk" && sdkPlayer) {
     await sdkPlayer.seek(positionMs);
   } else if (!sessionTransport("seek", positionMs)) {
     await apiSeek(positionMs);
   }
-  // Optimistic re-anchor for instant lyric response.
-  emit({ ...last, positionMs });
 }
 
 export async function skipNext(): Promise<void> {

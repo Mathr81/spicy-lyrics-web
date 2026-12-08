@@ -55,16 +55,14 @@ paths, so it works from a sub-path too.
 
 ## Playback modes
 
-The page picks a mode automatically:
-
-- **Desktop** → **Web Playback SDK**: the page becomes its own Spotify device and
-  plays audio in the tab. Pick a track from the search box and it plays + syncs.
-- **iPad / iOS / most mobile** → **Spotify Connect mirror**: Spotify's SDK is not
-  supported in mobile Safari, so instead the page *mirrors* whatever is playing
-  on another device (your phone, desktop app, …) by polling `/me/player`. Start
-  playback on that device and the lyrics follow in real time.
-
-The status line under the top bar tells you which mode is active.
+- **Spotify Connect mirror** (the default): the page *mirrors* whatever is
+  playing on another device (your phone, desktop app, …) by polling
+  `/me/player`. Start playback there and the lyrics follow in real time. The
+  chip under the cover's controls says which device it is.
+- **Web Playback SDK** (desktop, Premium): the page becomes its own Spotify
+  device and plays audio in the tab. Choose *Ce navigateur* in the **devices
+  panel** (speaker icon on the cover), which also moves playback between
+  devices and sets the volume.
 
 ## Auto-deploy (GitHub Pages)
 
@@ -89,10 +87,18 @@ no Spotify login required. Handy for checking your deployment.
 ## Queue and search
 
 The cover's controls have a **music panel** (`web/src/music.ts`): what plays
-next, and a search — tap a result to play it, **+** to queue it — so choosing
-music no longer means leaving for Spotify, plus a link to the current track in
+next (and from which album or playlist), the recently played and Liked Songs,
+and a search over tracks, artists, albums and playlists — tap a result to play
+it, **+** to queue a track — so choosing music no longer means leaving for
 Spotify. The queue is read-only: the Web API can neither reorder it nor jump to
-an entry.
+an entry. The recently played and Liked Songs need two permissions added in
+this version: a session from before asks to log in again once.
+
+## Keyboard shortcuts
+
+Space play/pause · ←/→ ±5 s · Shift+←/→ previous/next · F full screen ·
+C compact/wide · R romanization · T translations · / search · ? the list ·
+Esc closes the open panel (`web/src/shortcuts.ts`).
 
 ## Apple Music view
 
@@ -182,7 +188,8 @@ cannot do:
 
 - **Floating lyrics.** Leave the app while a song plays and it shrinks to a
   picture-in-picture window that stays on top — over Spotify, for instance —
-  showing only the lyrics. Paused, the app just leaves.
+  showing only the lyrics, with previous / play-pause / next buttons. Paused,
+  the app just leaves. Settings → *Fenêtre flottante* turns it off.
 - **Direct link with Spotify** (Settings → *Lien direct avec Spotify*). The app
   reads Spotify's media session on the phone: play state and position arrive
   the moment they change instead of once a second from Spotify's servers, and
@@ -192,7 +199,11 @@ cannot do:
   Android 13+, an app installed from a downloaded APK has that switch greyed
   out until you open the app's info page → ⋮ → *Allow restricted settings*.
 - The screen stays on while something plays (a WebView has no Wake Lock API),
-  and the lyrics stay up over the lock screen.
+  and the lyrics stay up over the lock screen while a song plays (Settings →
+  *Sur l'écran verrouillé*).
+- Android's back button closes the open panel first. Sharing a Spotify track
+  link to the app plays it; a long press on the icon offers *Rechercher* and
+  *Synchro*. Offline at launch, it shows a page with a retry button.
 - Haptic feedback on the controls; outside links open in the browser.
 
 `.github/workflows/android.yml` builds it on every push to `main` that touches
@@ -222,9 +233,11 @@ app can no longer be updated, only uninstalled and reinstalled.
 The page it opens is the `VITE_SPOTIFY_REDIRECT_URI` Actions variable, already
 set for the web deploy. Requires Android 11+.
 
-- Signing in to Spotify happens inside the app. Google blocks its own sign-in
-  in embedded web views, so an account that logs in to Spotify "with Google"
-  needs a Spotify password ("Forgot your password?" on the login page sets one).
+- Signing in to Spotify opens in the browser (a Custom Tab), since Google and
+  Apple refuse to sign in inside a WebView. Spotify sends the browser back to
+  the page with `state=app`, which hands the code to the app through
+  `spicylyrics://auth?…` (`returnToApp` in `web/src/spotify/auth.ts`); the app
+  loads it in its WebView, which holds the PKCE verifier and finishes the login.
 
 ### Keeping the screen on
 

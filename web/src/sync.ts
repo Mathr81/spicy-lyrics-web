@@ -6,10 +6,49 @@
 // lyrics back, negative runs them early. The UI speaks in those terms —
 // "plus tôt" / "plus tard" — rather than in signs.
 //
-// Also on the keyboard, anywhere on the page: [ and ] nudge by 10 ms, with
-// Shift by 100 ms, and \ resets. A small readout confirms each change when the
-// bar is closed.
-import { $playbackOffset } from "@src/utils/stores.ts";
+// Also on the keyboard, anywhere on the page: the two keys right of P ([ and ]
+// on a QWERTY keyboard) nudge by 10 ms, with Shift by 100 ms, and the key
+// under them resets. A small readout confirms each change when the bar is closed.
+//
+// Each device keeps its own offset (a Bluetooth headset delays the sound),
+// unless Settings → "Un réglage par appareil" is off.
+import { $playbackOffset, persistAtom } from "@src/utils/stores.ts";
+import { panelClosed, panelOpened } from "./panels.ts";
+
+export const $offsetPerDevice = persistAtom<boolean>("web:offsetPerDevice", true);
+const $offsets = persistAtom<Record<string, number>>("web:syncOffsets", {});
+let device: string | null = null;
+
+/** The device now playing, by name. Switches to its offset. */
+export function setSyncDevice(name: string | null): void {
+  if (!name || name === device) return;
+  device = name;
+  if (!$offsetPerDevice.get()) return;
+  const saved = $offsets.get()[name];
+  // A device seen for the first time starts from the offset in use.
+  if (saved === undefined) $offsets.set({ ...$offsets.get(), [name]: $playbackOffset.get() });
+  else $playbackOffset.set(saved);
+}
+
+$playbackOffset.listen((v) => {
+  if ($offsetPerDevice.get() && device) $offsets.set({ ...$offsets.get(), [device]: v });
+});
+
+/**
+ * The labels of the keys the shortcuts use, on this keyboard. Only Chromium
+ * can say; elsewhere they are described by position.
+ */
+export async function syncKeyLabels(): Promise<string> {
+  try {
+    const map = await (navigator as any).keyboard?.getLayoutMap?.();
+    const left = map?.get("BracketLeft");
+    const right = map?.get("BracketRight");
+    if (left && right) return `${left.toUpperCase()} et ${right.toUpperCase()}`;
+  } catch {
+    // Not allowed here (an iframe, say): fall through.
+  }
+  return "les deux touches à droite du P";
+}
 
 const RANGE_MS = 2000;
 const FINE_STEP_MS = 10;
@@ -49,7 +88,7 @@ export function setupSync(root: HTMLElement): SyncHandle {
   bar.setAttribute("aria-label", "Synchro des paroles");
   bar.innerHTML = `
     <div class="sl-sync-head">
-      <span class="sl-sync-title">Synchro des paroles</span>
+      <span class="sl-sync-title">Synchro des paroles<span class="sl-sync-device"></span></span>
       <button class="sl-sync-close" type="button" aria-label="Fermer">✕</button>
     </div>
     <div class="sl-sync-main">
@@ -68,7 +107,7 @@ export function setupSync(root: HTMLElement): SyncHandle {
       <span>Plus tard</span>
     </div>
     <div class="sl-sync-foot">
-      <span class="sl-sync-hint">Les paroles arrivent trop tôt ? → Plus tard.</span>
+      <span class="sl-sync-hint">Les paroles arrivent trop tôt ? Plus tard.<span class="sl-sync-keys"></span></span>
       <button class="sl-sync-reset" type="button">Réinitialiser</button>
     </div>`;
   root.appendChild(bar);
@@ -82,6 +121,12 @@ export function setupSync(root: HTMLElement): SyncHandle {
   const descEl = bar.querySelector<HTMLElement>(".sl-sync-desc")!;
   const input = bar.querySelector<HTMLInputElement>("input")!;
   const reset = bar.querySelector<HTMLButtonElement>(".sl-sync-reset")!;
+  const deviceEl = bar.querySelector<HTMLElement>(".sl-sync-device")!;
+  if (matchMedia("(pointer: fine)").matches) {
+    void syncKeyLabels().then((keys) => {
+      bar.querySelector(".sl-sync-keys")!.textContent = ` Au clavier : ${keys}.`;
+    });
+  }
 
   const render = (v: number) => {
     valueEl.textContent = formatValue(v);
@@ -140,10 +185,6 @@ export function setupSync(root: HTMLElement): SyncHandle {
     if (e.code === "BracketLeft") next = $playbackOffset.get() - step;
     else if (e.code === "BracketRight") next = $playbackOffset.get() + step;
     else if (e.code === "Backslash") next = 0;
-    else if (e.key === "Escape" && !bar.hidden) {
-      close();
-      return;
-    }
     if (next === null) return;
     e.preventDefault();
     setOffset(next);
@@ -151,11 +192,15 @@ export function setupSync(root: HTMLElement): SyncHandle {
   });
 
   function open(): void {
+    deviceEl.textContent = $offsetPerDevice.get() && device ? ` · ${device}` : "";
     bar.hidden = false;
     toast.classList.remove("visible");
+    // Not modal: the lyrics stay usable while it is open.
+    panelOpened(bar, close, { modal: false });
   }
   function close(): void {
     bar.hidden = true;
+    panelClosed(bar);
   }
 
   return { open, close, toggle: () => (bar.hidden ? open() : close()) };

@@ -1,39 +1,45 @@
-// Minimal standalone settings panel. The extension's settings live in a
-// Spicetify-only panel (spcr-settings); here we expose the handful of options
-// that are meaningful in the browser build, wired to the same reused nanostores
-// so they persist and drive the engine identically.
+// The settings panel. The extension's own panel is Spicetify-only; this one
+// offers what is meaningful in the browser build, wired to the same reused
+// nanostores so they persist and drive the engine identically, plus the
+// web-only ones (`web:` keys).
+import type { WritableAtom } from "nanostores";
 import {
-  $rendererVisualStyle,
+  $animationFpsCap,
+  $animationFpsCapEnabled,
+  $lyricsSize,
   $minimalLyricsMode,
-  $skipSpicyFont,
+  $motionArtwork,
   $playbackOffset,
+  $rendererVisualStyle,
+  $romanizationDisplay,
+  $showScrollToActive,
+  $skipSpicyFont,
   $smoothScrolling,
   SETTINGS_KEY,
 } from "@src/utils/stores.ts";
-import {
-  isWakeLockEnabled,
-  setWakeLockEnabled,
-  wakeLockSupported,
-} from "./wakelock.ts";
-import { $appleLyrics, $appleBackground } from "./lyrics/apply.ts";
+import { $nowBarSide } from "@src/utils/uiState.ts";
+import { isWakeLockEnabled, setWakeLockEnabled, wakeLockSupported } from "./wakelock.ts";
+import { $appleLyrics, $appleBackground, $translations } from "./lyrics/apply.ts";
 import { $lineInteraction } from "./lineseek.ts";
+import { $layout, setNowBarSide } from "./renderer.ts";
 import { shell } from "./native.ts";
+import { panelClosed, panelOpened } from "./panels.ts";
+import { $nextUp } from "./nextup.ts";
+import { $lockScreen, $autoFloat } from "./android.ts";
+import { $offsetPerDevice } from "./sync.ts";
+import { getProfile } from "./spotify/api.ts";
+import { isLoggedIn, logout } from "./spotify/auth.ts";
+
+declare const __BUILD__: string;
 
 export interface SettingsCallbacks {
   getPage: () => HTMLElement | null;
-  // Open the floating sync bar (sync.ts).
   openSync: () => void;
+  openShortcuts: () => void;
 }
 
 export interface SettingsHandle {
   open: () => void;
-}
-
-interface ToggleDef {
-  label: string;
-  desc: string;
-  get: () => boolean;
-  set: (v: boolean) => void;
 }
 
 /**
@@ -62,168 +68,376 @@ function retireRemovedModes(): void {
   if ($minimalLyricsMode.get()) $minimalLyricsMode.set(false);
 }
 
+type Row = HTMLElement & { sync?: () => void };
+
+const el = <K extends keyof HTMLElementTagNameMap>(tag: K, cls: string, text?: string) => {
+  const e = document.createElement(tag);
+  e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+function textBlock(label: string, desc?: string): HTMLElement {
+  const text = el("span", "sl-settings-text");
+  text.appendChild(el("span", "sl-settings-label", label));
+  if (desc) text.appendChild(el("span", "sl-settings-desc", desc));
+  return text;
+}
+
+let rowId = 0;
+
+/** A switch: the whole row is one button (role=switch), so the label is its name. */
+function toggleRow(label: string, desc: string, get: () => boolean, set: (v: boolean) => void): Row {
+  const row: Row = el("button", "sl-settings-row sl-settings-toggle");
+  (row as HTMLButtonElement).type = "button";
+  row.setAttribute("role", "switch");
+  const sw = el("span", "sl-settings-switch");
+  sw.appendChild(el("span", "sl-settings-knob"));
+  row.append(textBlock(label, desc), sw);
+  row.sync = () => row.setAttribute("aria-checked", String(get()));
+  row.sync();
+  row.addEventListener("click", () => {
+    set(!get());
+    row.sync!();
+  });
+  return row;
+}
+
+const atomToggle = (label: string, desc: string, atom: WritableAtom<boolean>) =>
+  toggleRow(label, desc, () => atom.get(), (v) => atom.set(v));
+
+/** A few exclusive choices, as a segmented control. */
+function choiceRow<T extends string>(
+  label: string,
+  options: [T, string][],
+  get: () => T,
+  set: (v: T) => void,
+  desc?: string
+): Row {
+  const row: Row = el("div", "sl-settings-row sl-settings-stacked");
+  const id = `sl-choice-${++rowId}`;
+  const text = textBlock(label, desc);
+  text.querySelector(".sl-settings-label")!.id = id;
+  const group = el("div", "sl-segmented");
+  group.setAttribute("role", "radiogroup");
+  group.setAttribute("aria-labelledby", id);
+  const buttons = options.map(([value, name]) => {
+    const b = el("button", "sl-segment", name);
+    b.type = "button";
+    b.setAttribute("role", "radio");
+    b.addEventListener("click", () => {
+      set(value);
+      row.sync!();
+    });
+    group.appendChild(b);
+    return [value, b] as const;
+  });
+  row.sync = () => {
+    for (const [value, b] of buttons) {
+      const on = get() === value;
+      b.setAttribute("aria-checked", String(on));
+      // One stop in the Tab order, on the current choice; arrows move it.
+      b.tabIndex = on ? 0 : -1;
+    }
+  };
+  row.sync();
+  group.addEventListener("keydown", (e) => {
+    const step =
+      e.key === "ArrowRight" || e.key === "ArrowDown"
+        ? 1
+        : e.key === "ArrowLeft" || e.key === "ArrowUp"
+          ? -1
+          : 0;
+    if (!step) return;
+    e.preventDefault();
+    const i = buttons.findIndex(([value]) => value === get());
+    const [value, b] = buttons[(i + step + buttons.length) % buttons.length];
+    set(value);
+    row.sync!();
+    b.focus();
+  });
+  row.append(text, group);
+  return row;
+}
+
+function sliderRow(
+  label: string,
+  atom: WritableAtom<number>,
+  min: number,
+  max: number,
+  step: number,
+  unit: string,
+  fallback: number
+): Row {
+  const row: Row = el("div", "sl-settings-row sl-settings-stacked");
+  const head = el("div", "sl-settings-slider-head");
+  const name = el("label", "sl-settings-label", label);
+  const value = el("span", "sl-settings-value");
+  head.append(name, value);
+  const input = el("input", "sl-settings-range");
+  input.type = "range";
+  input.min = String(min);
+  input.max = String(max);
+  input.step = String(step);
+  input.id = `sl-range-${++rowId}`;
+  name.htmlFor = input.id;
+  const reset = el("button", "sl-settings-reset", "Par défaut");
+  reset.type = "button";
+  reset.addEventListener("click", () => atom.set(fallback));
+  atom.subscribe((v) => {
+    value.textContent = `${v} ${unit}`;
+    if (document.activeElement !== input) input.value = String(v);
+    reset.disabled = v === fallback;
+  });
+  input.addEventListener("input", () => atom.set(Number(input.value)));
+  const line = el("div", "sl-settings-slider-line");
+  line.append(input, reset);
+  row.append(head, line);
+  return row;
+}
+
+function buttonRow(label: string, desc: string, action: string, run: () => void): Row {
+  const row: Row = el("div", "sl-settings-row");
+  const b = el("button", "sl-settings-reset", action);
+  b.type = "button";
+  b.addEventListener("click", run);
+  row.append(textBlock(label, desc || undefined), b);
+  return row;
+}
+
 export function setupSettings(cb: SettingsCallbacks): SettingsHandle {
   defaultSmoothScrollingOn();
   retireRemovedModes();
 
-  // The Spicy Lyrics font is on unless explicitly skipped; keep the page class in
-  // sync now and whenever the store changes.
-  const applyFont = () =>
-    cb.getPage()?.classList.toggle("UseSpicyFont", !$skipSpicyFont.get());
-  applyFont();
-
-  const applyLineInteraction = () =>
-    cb.getPage()?.classList.toggle("sl-no-line-interaction", !$lineInteraction.get());
-  applyLineInteraction();
-
-  const toggles: ToggleDef[] = [
-    {
-      label: "Affichage Apple Music",
-      desc: "Paroles, fond et pochette façon Apple Music. Désactivé : l'affichage Spicy Lyrics.",
-      get: () => $appleLyrics.get(),
-      set: (v) => $appleLyrics.set(v),
-    },
-    {
-      label: "Fond Apple Music",
-      desc: "Avec l'affichage Apple Music : son dégradé animé. Désactivé : le fond Spicy Lyrics derrière les paroles Apple Music.",
-      get: () => $appleBackground.get(),
-      set: (v) => $appleBackground.set(v),
-    },
-    {
-      label: "Lignes interactives",
-      desc: "Survol des lignes, et toucher une ligne pour s'y rendre. Désactivé : les paroles ne réagissent plus au pointeur.",
-      get: () => $lineInteraction.get(),
-      set: (v) => {
-        $lineInteraction.set(v);
-        applyLineInteraction();
-      },
-    },
-    {
-      label: "Police Spicy Lyrics",
-      desc: "Utiliser la police d'origine de l'extension.",
-      get: () => !$skipSpicyFont.get(),
-      set: (v) => {
-        $skipSpicyFont.set(!v);
-        applyFont();
-      },
-    },
-    {
-      label: "Défilement fluide",
-      desc: "Les paroles glissent d'une ligne à l'autre au lieu de sauter.",
-      get: () => $smoothScrolling.get(),
-      set: (v) => $smoothScrolling.set(v),
-    },
-  ];
-
-  // Only offered where the Screen Wake Lock API exists (Safari 16.4+, current
-  // Chromium); elsewhere the row would be a switch that does nothing.
-  if (wakeLockSupported()) {
-    toggles.push({
-      label: "Garder l'écran allumé",
-      desc: "Empêche la mise en veille pendant la lecture.",
-      get: isWakeLockEnabled,
-      set: setWakeLockEnabled,
-    });
-  }
-
-  // Android app only. Not a preference of ours but a system permission: the
-  // switch shows whether it is granted, and either way opens the system screen
-  // where the user changes it.
-  if (shell?.linkGranted) {
-    toggles.push({
-      label: "Lien direct avec Spotify",
-      desc: "Lit la lecture en cours sur ce téléphone : synchro et boutons instantanés. Android appelle ça l'« accès aux notifications » ; l'app n'en lit aucune.",
-      get: () => !!shell.linkGranted?.(),
-      set: () => shell.requestLink?.(),
-    });
-  }
+  // The Spicy Lyrics font is on unless explicitly skipped.
+  $skipSpicyFont.subscribe((skip) => cb.getPage()?.classList.toggle("UseSpicyFont", !skip));
+  $lineInteraction.subscribe((on) => cb.getPage()?.classList.toggle("sl-no-line-interaction", !on));
 
   let overlay: HTMLElement | null = null;
-  // Switches whose state can change behind the panel's back (the one above).
+  let card: HTMLElement | null = null;
+  const close = () => {
+    if (!overlay || overlay.hidden) return;
+    overlay.hidden = true;
+    panelClosed(overlay);
+  };
+
+  // Rows whose state can change behind the panel's back (system permissions).
   const resync: (() => void)[] = [];
   document.addEventListener("visibilitychange", () => resync.forEach((sync) => sync()));
 
-  function buildRow(def: ToggleDef): HTMLElement {
-    const row = document.createElement("label");
-    row.className = "sl-settings-row";
-    row.innerHTML = `
-      <span class="sl-settings-text">
-        <span class="sl-settings-label"></span>
-        <span class="sl-settings-desc"></span>
-      </span>
-      <span class="sl-settings-switch" role="switch"><span class="sl-settings-knob"></span></span>`;
-    row.querySelector<HTMLElement>(".sl-settings-label")!.textContent = def.label;
-    row.querySelector<HTMLElement>(".sl-settings-desc")!.textContent = def.desc;
-    const sw = row.querySelector<HTMLElement>(".sl-settings-switch")!;
-    const sync = () => {
-      const on = def.get();
-      sw.classList.toggle("on", on);
-      sw.setAttribute("aria-checked", String(on));
-    };
-    sync();
-    resync.push(sync);
-    row.addEventListener("click", (e) => {
-      e.preventDefault();
-      def.set(!def.get());
-      sync();
+  function section(title: string, rows: (Row | null)[]): HTMLElement {
+    const s = el("section", "sl-settings-section");
+    s.appendChild(el("h3", "sl-settings-heading", title));
+    for (const row of rows) {
+      if (!row) continue;
+      s.appendChild(row);
+      if (row.sync) resync.push(row.sync);
+    }
+    return s;
+  }
+
+  function buildSyncRow(): Row {
+    const row = buttonRow("Synchro des paroles", "", "Ajuster", () => {
+      close();
+      cb.openSync();
+    });
+    const desc = el("span", "sl-settings-desc");
+    row.querySelector(".sl-settings-text")!.appendChild(desc);
+    $playbackOffset.subscribe((v) => {
+      desc.textContent =
+        v === 0 ? "Aucun décalage." : `Décalage actuel : ${v > 0 ? "+" : "−"}${Math.abs(v)} ms.`;
     });
     return row;
   }
 
-  /**
-   * The sync offset lives in its own floating bar so the lyrics stay visible
-   * while it is adjusted; this row shows the value and opens it.
-   */
-  function buildSyncRow(): HTMLElement {
-    const row = document.createElement("div");
-    row.className = "sl-settings-row";
-    row.innerHTML = `
-      <span class="sl-settings-text">
-        <span class="sl-settings-label">Synchro des paroles</span>
-        <span class="sl-settings-desc"></span>
-      </span>
-      <button class="sl-settings-reset" type="button">Ajuster</button>`;
-    const desc = row.querySelector<HTMLElement>(".sl-settings-desc")!;
-    $playbackOffset.subscribe((v) => {
-      desc.textContent =
-        v === 0
-          ? "Aucun décalage. Raccourcis : [ et ] (Maj : ×10)."
-          : `Décalage actuel : ${v > 0 ? "+" : "−"}${Math.abs(v)} ms.`;
+  function buildAccountRow(): Row {
+    const row = buttonRow("Compte Spotify", "", "Se déconnecter", () => {
+      logout(true);
+      close();
     });
-    row.querySelector<HTMLElement>("button")!.addEventListener("click", () => {
-      if (overlay) overlay.hidden = true;
-      cb.openSync();
-    });
+    const desc = el("span", "sl-settings-desc", "Connecté.");
+    row.querySelector(".sl-settings-text")!.appendChild(desc);
+    void getProfile()
+      .then((p) => {
+        if (p) desc.textContent = `Connecté : ${p.name}${p.premium ? " · Premium" : ""}`;
+      })
+      .catch(() => undefined);
     return row;
+  }
+
+  function build(): void {
+    overlay = el("div", "sl-settings-overlay");
+    card = el("div", "sl-settings-card");
+    card.setAttribute("role", "dialog");
+    card.setAttribute("aria-modal", "true");
+    card.setAttribute("aria-labelledby", "sl-settings-title");
+    const head = el("div", "sl-panel-head");
+    const title = el("h2", "sl-settings-title", "Réglages");
+    title.id = "sl-settings-title";
+    const x = el("button", "sl-panel-x", "✕");
+    x.type = "button";
+    x.setAttribute("aria-label", "Fermer");
+    x.addEventListener("click", close);
+    head.append(title, x);
+    card.appendChild(head);
+
+    const appleBackgroundRow = atomToggle(
+      "Fond Apple Music",
+      "Son dégradé animé derrière les paroles. Sinon, le fond Spicy Lyrics.",
+      $appleBackground
+    );
+    $appleLyrics.subscribe((on) => (appleBackgroundRow.hidden = !on));
+
+    const fine = matchMedia("(pointer: fine)").matches;
+    card.append(
+      section("Affichage", [
+        choiceRow(
+          "Style des paroles",
+          [
+            ["spicy", "Spicy Lyrics"],
+            ["apple", "Apple Music"],
+          ],
+          () => ($appleLyrics.get() ? "apple" : "spicy"),
+          (v) => $appleLyrics.set(v === "apple")
+        ),
+        appleBackgroundRow,
+        sliderRow("Taille des paroles", $lyricsSize, 60, 200, 5, "%", 100),
+        choiceRow(
+          "Disposition",
+          [
+            ["auto", "Auto"],
+            ["compact", "Compacte"],
+            ["wide", "Large"],
+          ],
+          () => $layout.get(),
+          (v) => $layout.set(v),
+          "Auto : compacte dans une fenêtre étroite."
+        ),
+        choiceRow(
+          "Pochette",
+          [
+            ["left", "À gauche"],
+            ["right", "À droite"],
+          ],
+          () => $nowBarSide.get(),
+          (v) => setNowBarSide(v)
+        ),
+        atomToggle("Pochettes animées", "La vidéo des albums qui en ont une.", $motionArtwork),
+        toggleRow(
+          "Police Spicy Lyrics",
+          "La police d'origine de l'extension.",
+          () => !$skipSpicyFont.get(),
+          (v) => $skipSpicyFont.set(!v)
+        ),
+      ]),
+      section("Paroles", [
+        choiceRow(
+          "Romanisation",
+          [
+            ["underLine", "Sous la ligne"],
+            ["replace", "À la place"],
+          ],
+          () => $romanizationDisplay.get(),
+          (v) => $romanizationDisplay.set(v)
+        ),
+        atomToggle("Traductions", "Sous chaque ligne, quand elles existent.", $translations),
+        atomToggle(
+          "Lignes interactives",
+          "Survoler une ligne la met en avant, la toucher y va.",
+          $lineInteraction
+        ),
+        atomToggle("Défilement fluide", "Les paroles glissent d'une ligne à l'autre.", $smoothScrolling),
+        atomToggle(
+          "Bouton « ligne en cours »",
+          "Après un défilement à la main, pour revenir à la ligne chantée.",
+          $showScrollToActive
+        ),
+        atomToggle("Carte « À suivre »", "Le titre suivant, à la fin de chaque titre.", $nextUp),
+      ]),
+      section("Synchro", [
+        buildSyncRow(),
+        atomToggle(
+          "Un réglage par appareil",
+          "Chaque appareil garde son décalage : un casque Bluetooth retarde le son.",
+          $offsetPerDevice
+        ),
+      ]),
+      section("Appareil", [
+        wakeLockSupported()
+          ? toggleRow(
+              "Garder l'écran allumé",
+              "Pas de mise en veille pendant la lecture.",
+              isWakeLockEnabled,
+              setWakeLockEnabled
+            )
+          : null,
+        choiceRow(
+          "Images par seconde",
+          [
+            ["off", "Max"],
+            ["60", "60"],
+            ["30", "30"],
+          ],
+          () =>
+            $animationFpsCapEnabled.get() ? ($animationFpsCap.get() <= 30 ? "30" : "60") : "off",
+          (v) => {
+            $animationFpsCapEnabled.set(v !== "off");
+            if (v !== "off") $animationFpsCap.set(Number(v));
+          },
+          "Moins d'images, moins de batterie."
+        ),
+        shell?.linkGranted
+          ? toggleRow(
+              "Lien direct avec Spotify",
+              "Synchro et boutons instantanés avec Spotify sur ce téléphone. Android l'appelle « accès aux notifications » ; l'app n'en lit aucune.",
+              () => !!shell?.linkGranted?.(),
+              () => shell?.requestLink?.()
+            )
+          : null,
+        shell?.setLockScreen
+          ? atomToggle(
+              "Sur l'écran verrouillé",
+              "Les paroles restent visibles pendant la lecture.",
+              $lockScreen
+            )
+          : null,
+        shell?.setAutoFloat
+          ? atomToggle(
+              "Fenêtre flottante",
+              "En quittant l'app pendant la lecture, les paroles flottent au-dessus.",
+              $autoFloat
+            )
+          : null,
+      ]),
+      section("Général", [
+        isLoggedIn() ? buildAccountRow() : null,
+        fine
+          ? buttonRow("Raccourcis clavier", "Lecture, navigation, synchro…", "Voir", () => {
+              close();
+              cb.openShortcuts();
+            })
+          : null,
+        buttonRow(
+          "Recharger",
+          `Version ${__BUILD__}${shell?.version ? ` · app ${shell.version()}` : ""}`,
+          "Recharger",
+          () => window.location.reload()
+        ),
+      ])
+    );
+
+    overlay.appendChild(card);
+    overlay.addEventListener("click", (e) => {
+      if (e.target === overlay) close();
+    });
+    document.body.appendChild(overlay);
   }
 
   function open(): void {
-    if (overlay) {
-      overlay.hidden = false;
-      return;
-    }
-    overlay = document.createElement("div");
-    overlay.className = "sl-settings-overlay";
-    const card = document.createElement("div");
-    card.className = "sl-settings-card";
-    const title = document.createElement("div");
-    title.className = "sl-settings-title";
-    title.textContent = "Réglages";
-    card.appendChild(title);
-    for (const def of toggles) card.appendChild(buildRow(def));
-    card.appendChild(buildSyncRow());
-    const close = document.createElement("button");
-    close.className = "sl-settings-close";
-    close.textContent = "Fermer";
-    close.addEventListener("click", () => {
-      if (overlay) overlay.hidden = true;
-    });
-    card.appendChild(close);
-    overlay.appendChild(card);
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay && overlay) overlay.hidden = true;
-    });
-    document.body.appendChild(overlay);
+    if (!overlay) build();
+    resync.forEach((sync) => sync());
+    overlay!.hidden = false;
+    panelOpened(overlay!, close, { focus: card!.querySelector<HTMLElement>(".sl-panel-x") });
   }
 
   return { open };

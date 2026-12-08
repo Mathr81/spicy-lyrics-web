@@ -734,24 +734,6 @@ html.sl-ios-standalone .sl-status {
   transform: translateX(18px);
 }
 
-.sl-settings-close {
-  margin-top: 16px;
-  appearance: none;
-  border: 0;
-  border-radius: 999px;
-  padding: 12px;
-  font-size: 15px;
-  font-weight: 600;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.12);
-  cursor: pointer;
-  transition: background 0.2s;
-}
-
-.sl-settings-close:hover {
-  background: rgba(255, 255, 255, 0.18);
-}
-
 /* --------------------------------------------------------------------- */
 /* Sync bar (sync.ts) — floats over the bottom of the page so the lyrics  */
 /* stay visible while the offset is adjusted.                             */
@@ -1029,8 +1011,9 @@ html.sl-ios-standalone .sl-status {
   width: auto;
   margin-left: calc(var(--sl-apple-cover-side) + 8px);
   margin-right: var(--sl-apple-lyric-gutter);
-  /* AMLL's size, kept from outgrowing the column in a narrow window. */
-  font-size: max(min(max(5vh, 2.5vw), 4.4vw), 12px);
+  /* AMLL's size, kept from outgrowing the column in a narrow window, times
+     Settings → "Taille des paroles". */
+  font-size: calc(max(min(max(5vh, 2.5vw), 4.4vw), 12px) * var(--SL-LyricsScale, 1));
   font-weight: 600;
   /* Lines fade out at both edges instead of being cut off. */
   -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 90%, transparent);
@@ -1059,7 +1042,7 @@ html.sl-ios-standalone .sl-status {
 #SpicyLyricsPage.CompactMode .LyricsContainer .sl-amll {
   margin-left: 0;
   margin-right: 0;
-  font-size: clamp(19px, 8vw, max(5vh, 2.5vw, 24px));
+  font-size: calc(clamp(19px, 8vw, max(5vh, 2.5vw, 24px)) * var(--SL-LyricsScale, 1));
   -webkit-mask-image: linear-gradient(transparent, #000 10%, #000 94%, transparent);
   mask-image: linear-gradient(transparent, #000 10%, #000 94%, transparent);
 }
@@ -1372,16 +1355,6 @@ html.sl-ios-standalone .sl-status {
   height: min(640px, 100%);
 }
 
-.sl-music-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.sl-music-head a {
-  text-decoration: none;
-}
 
 .sl-music-search {
   appearance: none;
@@ -1526,4 +1499,573 @@ html.sl-native-pip #SpicyLyricsRoot > #SpicyLyricsPage.CompactMode .ContentBox .
 
 html.sl-native-pip #SpicyLyricsPage .LyricsContainer .sl-amll {
   font-size: 9vw !important;
+}
+
+/* --- Panels: shared head with a close button (settings, music, devices, help) */
+.sl-panel-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.sl-panel-head .sl-settings-title {
+  flex: 1;
+  margin: 0;
+}
+
+.sl-panel-head a {
+  text-decoration: none;
+}
+
+.sl-panel-x {
+  flex-shrink: 0;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  font: inherit;
+  font-size: 15px;
+  color: rgba(255, 255, 255, 0.8);
+  background: rgba(255, 255, 255, 0.08);
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.sl-panel-x:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+/* --- Settings sections and rows (settings.ts) ------------------------------ */
+/* `display: flex` on the rows would otherwise beat the hidden attribute. */
+.sl-settings-row[hidden],
+.sl-music-row[hidden] {
+  display: none;
+}
+
+.sl-settings-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.sl-settings-section + .sl-settings-section {
+  margin-top: 14px;
+}
+
+.sl-settings-heading {
+  margin: 0 4px 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+/* A switch row is a button: reset what the browser gives a button. */
+button.sl-settings-row {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+}
+
+.sl-settings-toggle[aria-checked="true"] .sl-settings-switch {
+  background: #1db954;
+}
+
+.sl-settings-toggle[aria-checked="true"] .sl-settings-knob {
+  transform: translateX(18px);
+}
+
+.sl-settings-stacked {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  cursor: default;
+}
+
+.sl-segmented {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.sl-segment {
+  flex: 1;
+  min-height: 36px;
+  padding: 6px 8px;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.7);
+  background: none;
+  border: 0;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.sl-segment[aria-checked="true"] {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.sl-settings-slider-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sl-settings-value {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 255, 255, 0.6);
+}
+
+.sl-settings-slider-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sl-settings-range {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  accent-color: rgba(255, 255, 255, 0.85);
+}
+
+.sl-settings-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+/* --- Keyboard focus: visible on everything that can take it ---------------- */
+#SpicyLyricsPage :is(.ViewControl, .PlaybackControl, .PrevTrack, .NextTrack, .SliderBar, .sl-apple-scrub, .sl-more, .sl-mini-play, .sl-device-chip):focus-visible,
+:is(.sl-settings-row, .sl-segment, .sl-settings-reset, .sl-panel-x, .sl-music-play, .sl-music-add, .sl-device-row, .sl-login-btn, .sl-notice-action, .sl-sync-nudge, .sl-sync-close, .sl-sync-reset):focus-visible,
+.sl-settings-range:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
+
+.sl-settings-overlay [tabindex="-1"]:focus,
+.sl-settings-card:focus {
+  outline: none;
+}
+
+/* The cover's controls are buttons now; the engine styles them as divs. */
+#SpicyLyricsPage button.ViewControl {
+  padding: 0;
+  font: inherit;
+}
+
+#SpicyLyricsPage .ViewControls .TranslationToggle.sl-on {
+  color: #1db954 !important;
+}
+
+/* --- "…" on the phone mini player: the controls, for who won't tap the cover */
+#SpicyLyricsPage .NowBar .Header .sl-more {
+  display: none;
+}
+
+#SpicyLyricsRoot > #SpicyLyricsPage.CompactMode .ContentBox .NowBar .Header .sl-more {
+  position: absolute;
+  top: calc((var(--sl-mini) - 44px) / 2);
+  right: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: rgba(255, 255, 255, 0.8);
+  background: none;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  transition: opacity 0.25s ease-out;
+}
+
+#SpicyLyricsRoot > #SpicyLyricsPage.sl-apple.CompactMode .ContentBox .NowBar .Header .sl-more {
+  right: 0;
+}
+
+#SpicyLyricsRoot > #SpicyLyricsPage.CompactMode:not(.sl-apple) .ContentBox .NowBar .Header .Metadata {
+  right: 104px;
+}
+
+#SpicyLyricsRoot > #SpicyLyricsPage.sl-apple.CompactMode:not(.sl-controls-live) .ContentBox .NowBar .Header .Metadata {
+  right: 52px;
+}
+
+#SpicyLyricsRoot > #SpicyLyricsPage.CompactMode.sl-controls-live .ContentBox .NowBar .Header .sl-more {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* First run: the "…" pulses once to say there's more behind it. */
+#SpicyLyricsRoot > #SpicyLyricsPage.CompactMode.sl-hint .ContentBox .NowBar .Header .sl-more {
+  animation: SL_Hint 1.6s ease-in-out 1.5s 3;
+}
+
+@keyframes SL_Hint {
+  50% {
+    color: #fff;
+    background: rgba(255, 255, 255, 0.18);
+  }
+}
+
+/* --- "Sur <appareil>" under the cover's controls (Spotify Connect) --------- */
+#SpicyLyricsPage .MediaContent .sl-device-chip {
+  align-self: center;
+  max-width: 90%;
+  margin-top: 6px;
+  padding: 4px 12px;
+  overflow: hidden;
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: #1db954;
+  background: rgba(0, 0, 0, 0.3);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+#SpicyLyricsPage .MediaContent .sl-device-chip[hidden] {
+  display: none;
+}
+
+/* --- Devices panel (devices.ts) -------------------------------------------- */
+.sl-volume {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 4px;
+}
+
+.sl-volume[hidden] {
+  display: none;
+}
+
+.sl-volume .sl-settings-range {
+  flex: 1;
+}
+
+.sl-device-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: 56px;
+  padding: 8px 12px;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.sl-device-row:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sl-device-row[aria-current="true"] {
+  cursor: default;
+  background: rgba(29, 185, 84, 0.14);
+}
+
+.sl-device-row[aria-current="true"] .sl-music-name {
+  color: #1db954;
+}
+
+.sl-device-row:disabled {
+  opacity: 0.5;
+}
+
+/* --- Music panel sections (music.ts) --------------------------------------- */
+.sl-music-heading {
+  margin: 14px 0 4px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.sl-music-heading:first-child {
+  margin-top: 0;
+}
+
+.sl-music-empty,
+.sl-music-reauth {
+  margin: 6px 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.sl-music-reauth .sl-settings-reset {
+  margin-top: 6px;
+}
+
+.sl-music-static {
+  opacity: 0.85;
+}
+
+.sl-music-play:hover .sl-music-name {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* --- Keyboard shortcuts panel (shortcuts.ts) ------------------------------- */
+.sl-help-list {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 10px 16px;
+  margin: 0;
+  align-items: center;
+}
+
+.sl-help-list dt {
+  white-space: nowrap;
+}
+
+.sl-help-list dd {
+  margin: 0;
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.75);
+}
+
+.sl-help-list kbd {
+  display: inline-block;
+  min-width: 1.8em;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+  background: rgba(255, 255, 255, 0.1);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+}
+
+/* --- Android: one-time offer of the direct link (android.ts) --------------- */
+.sl-offer-text {
+  margin: 0 0 10px;
+  font-size: 15px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.sl-offer-small {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.sl-offer-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+/* --- Login card (ui.ts) ---------------------------------------------------- */
+.sl-login-card {
+  max-width: 420px;
+  text-align: center;
+}
+
+.sl-login-lead {
+  margin: -8px 0 0;
+  font-size: 17px;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+.sl-login-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.sl-login-demo {
+  font-size: 14px;
+  color: rgba(255, 255, 255, 0.75);
+  text-underline-offset: 3px;
+}
+
+.sl-login-btn {
+  text-decoration: none;
+}
+
+.sl-login-btn:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+/* --- Status: an error stays, and is dismissed with a tap ------------------- */
+.sl-status.error {
+  color: #fff;
+  background: rgba(150, 30, 30, 0.85);
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+/* --- Lyrics notice with an action ("Réessayer") ---------------------------- */
+.LyricsNotice .sl-notice-action {
+  margin-top: 16px;
+  padding: 10px 22px;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.14);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+}
+
+.LyricsNotice .sl-notice-action:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+/* --- Translations under each line (apply.ts appendTranslations) -------------
+   Same place and look as a romanized row (Mixed.css .RomanizedRow), a bit
+   dimmer, and hidden while Settings → Traductions is off. */
+#SpicyLyricsPage.SpicyRenderer .LyricsContainer .LyricsContent .line .sl-translation {
+  --RomanizedAlpha: var(--gradient-alpha-end);
+  display: none;
+  flex: 0 0 100%;
+  min-width: 0;
+  font-size: 0.55em;
+  margin: 0.1em 0 0.3em;
+  opacity: 0.55;
+  text-align: start;
+  overflow-wrap: anywhere;
+  -webkit-text-fill-color: transparent;
+  background-image: none;
+  text-shadow: 0 0 var(--BlurAmount, 0) rgba(255, 255, 255, var(--RomanizedAlpha));
+}
+
+#SpicyLyricsPage.sl-translations.SpicyRenderer .LyricsContainer .LyricsContent .line .sl-translation {
+  display: block;
+}
+
+#SpicyLyricsPage.SpicyRenderer .LyricsContainer .LyricsContent .line:is(.Active, .Sung, .static) .sl-translation {
+  --RomanizedAlpha: var(--gradient-alpha);
+}
+
+#SpicyLyricsPage.SpicyRenderer .LyricsContainer .LyricsContent .line:is(.OppositeAligned, .rtl) .sl-translation {
+  text-align: right;
+}
+
+/* --- "À suivre" card, the last 30 s of a song (nextup.ts) ------------------ */
+#SpicyLyricsPage .ContentBox .sl-nextup {
+  position: absolute;
+  right: max(20px, env(safe-area-inset-right, 0px));
+  bottom: max(20px, env(safe-area-inset-bottom, 0px));
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(340px, calc(100% - 40px));
+  padding: 8px 14px 8px 8px;
+  border-radius: 14px;
+  background: rgba(0, 0, 0, 0.35);
+  -webkit-backdrop-filter: blur(16px);
+  backdrop-filter: blur(16px);
+  opacity: 0;
+  transform: translateY(10px);
+  transition:
+    opacity 0.4s ease,
+    transform 0.4s ease;
+  pointer-events: none;
+}
+
+#SpicyLyricsPage .ContentBox .sl-nextup.visible {
+  opacity: 1;
+  transform: none;
+}
+
+#SpicyLyricsPage.sl-apple.CompactMode .ContentBox .sl-nextup {
+  bottom: calc(var(--sl-apple-transport, 0px) + 8px);
+}
+
+.sl-nextup-cover {
+  flex-shrink: 0;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
+  object-fit: cover;
+}
+
+.sl-nextup-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.sl-nextup-label {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.sl-nextup-name {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+html.sl-native-pip .sl-nextup {
+  display: none !important;
+}
+
+/* --- Animated album cover (artwork.ts) ------------------------------------- */
+#SpicyLyricsPage .MediaImageContainer .sl-motion-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border-radius: inherit;
+  opacity: 0;
+  transition: opacity 0.6s ease;
+  pointer-events: none;
+}
+
+#SpicyLyricsPage .MediaImageContainer .sl-motion-art.visible {
+  opacity: 1;
+}
+
+/* --- Reduced motion: no slides, pulses or fades beyond what's needed ------- */
+@media (prefers-reduced-motion: reduce) {
+  .sl-nextup,
+  .sl-status,
+  .sl-sync-toast,
+  .sl-settings-switch,
+  .sl-settings-knob,
+  #SpicyLyricsPage .NowBar .Header :is(.sl-more, .sl-mini-play, .Metadata) {
+    transition: none !important;
+    animation: none !important;
+  }
+
+  #SpicyLyricsPage .MediaImageContainer .sl-motion-art {
+    display: none;
+  }
 }

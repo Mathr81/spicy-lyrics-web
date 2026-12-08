@@ -1,3 +1,4 @@
+/// <reference types="vite/client" />
 // Install the window.Spicetify shim BEFORE any engine module is evaluated.
 import "./shim/spicetify-global.ts";
 
@@ -21,29 +22,30 @@ import "@applemusic-like-lyrics/core/style.css";
 import "./styles.css";
 
 import { CLIENT_ID } from "./config.ts";
-import { handleRedirectCallback, isLoggedIn, login } from "./spotify/auth.ts";
+import { handleRedirectCallback, isLoggedIn, login, onLogout, returnToApp } from "./spotify/auth.ts";
 import {
   initPlayer,
   onUpdate,
-  enableSdkPlayback,
   getSnapshot,
   onPlaybackError,
+  play,
+  seekTo,
+  skipNext,
+  skipPrev,
+  togglePlay,
   type AdapterSnapshot,
 } from "./spotify/player.ts";
 import { SpotifyPlayer } from "./shim/SpotifyPlayer.ts";
 import { type SimpleTrack } from "./spotify/api.ts";
 import { fetchLyrics } from "./lyrics/fetch.ts";
-import { applyLyrics, clearLyrics } from "./lyrics/apply.ts";
 import {
-  buildPage,
-  updateNowBar,
-  showLoader,
-  showNotice,
-  swapNowBarSide,
-  toggleCompactMode,
-  isCompactModeActive,
-  setPaused,
-} from "./renderer.ts";
+  $translations,
+  applyLyrics,
+  clearLyrics,
+  hasTranslations,
+  setRomanization,
+} from "./lyrics/apply.ts";
+import { buildPage, updateNowBar, showLoader, showNotice, toggleCompactMode, setPaused } from "./renderer.ts";
 import { setupMediaBoxControls, type MediaBoxHandle } from "./mediabox.ts";
 import { togglePip, pipSupported } from "./pip.ts";
 import { toggleVideoPip, setPipLyrics } from "./mobilepip.ts";
@@ -51,34 +53,48 @@ import { renderShell, type ShellHandle } from "./ui.ts";
 import { initViewport } from "./viewport.ts";
 import { initSystemBars } from "./systembars.ts";
 import { initWakeLock, setPlaying as setWakeLockPlaying } from "./wakelock.ts";
-import { setupSettings, type SettingsHandle } from "./settings.ts";
-import { setupSync } from "./sync.ts";
-import { setupMusic } from "./music.ts";
-import { initNative, setNativePlaying } from "./native.ts";
+import { setupSettings } from "./settings.ts";
+import { setSyncDevice, setupSync } from "./sync.ts";
+import { setupMusic, type MusicHandle } from "./music.ts";
+import { setupDevices } from "./devices.ts";
+import { setupNextUp } from "./nextup.ts";
+import { setupShortcuts } from "./shortcuts.ts";
+import { setupMotionArtwork } from "./artwork.ts";
+import { initAndroid, offerLink } from "./android.ts";
+import { initNative, setNativePlaying, shell as nativeShell } from "./native.ts";
 import { $romanization } from "@src/utils/uiState.ts";
+import { persistAtom } from "@src/utils/stores.ts";
 import LoadFonts, { ApplyFontPixel } from "@src/components/Styling/Fonts.ts";
 import Fullscreen from "./shim/Fullscreen.ts";
 
+// What the reader is told. The technical reason goes to the console (and ?debug).
 const NOTICES: Record<string, string> = {
-  "not-found": "Aucune parole disponible pour ce titre.",
-  busy: "L'API Spicy Lyrics est momentanément indisponible — réessaie dans un instant.",
-  "rate-limited": "Trop de requêtes vers l'API Spicy Lyrics — réessaie dans une minute.",
-  error: "Une erreur est survenue lors du chargement des paroles.",
-  "no-key":
-    "L'API Spicy Lyrics refuse la clé du proxy (SPICY_API_KEY manquante ou révoquée). " +
-    "Voir /__spicy/stats sur le proxy.",
-  blocked:
-    "L'API Spicy Lyrics refuse les requêtes du proxy (blocage réseau en amont). " +
-    "Voir /__spicy/stats sur le proxy.",
+  "not-found": "Pas de paroles pour ce titre.",
+  busy: "Les paroles ne répondent pas pour l'instant.",
+  "rate-limited": "Les paroles sont très demandées en ce moment.",
+  error: "Les paroles n'ont pas pu être chargées.",
+  "no-key": "Les paroles sont indisponibles pour le moment.",
+  blocked: "Les paroles sont indisponibles pour le moment.",
 };
+// Worth trying again by themselves; the others need a person to fix them.
+const RETRY_DELAYS_MS: Record<string, number[]> = {
+  busy: [3000, 10_000, 30_000],
+  "rate-limited": [30_000, 60_000],
+  error: [3000, 10_000],
+};
+
+// The cover's controls hide until tapped; once they've been found, no more hint.
+const $hintSeen = persistAtom<boolean>("web:hintSeen", false);
 
 let currentTrackUri: string | null = null;
 let lastLyricsData: any = null;
 let hadTrack = true;
+let retryTimer: number | undefined;
 let shell: ShellHandle;
 let media: MediaBoxHandle;
-let settings: SettingsHandle;
-const lastLyricsInfo = { type: "—", source: "—", lines: 0, translit: false };
+let music: MusicHandle;
+let updateArtwork: (track: SimpleTrack | null) => void = () => undefined;
+const lastLyricsInfo = { type: "—", source: "—", lines: 0, translit: false, error: "" };
 
 async function main(): Promise<void> {
   // Correct the iOS/iPadOS standalone viewport before anything is laid out,
@@ -98,47 +114,69 @@ async function main(): Promise<void> {
 
   shell = renderShell(root, { onLogin: () => void login() });
 
+  // The browser half of a login started in the Android app: send the code back.
+  const back = returnToApp();
+  if (back) {
+    shell.showReturnToApp(back);
+    return;
+  }
+
   initNative();
   const sync = setupSync(root);
-  const music = setupMusic();
-  settings = setupSettings({
+  music = setupMusic();
+  const devices = setupDevices((text, kind) => shell.setStatus(text, kind));
+  const pip = () => {
+    // Desktop Chromium → Document PiP (full page). Mobile → video PiP overlay.
+    if (pipSupported()) void togglePip();
+    else void toggleVideoPip();
+  };
+  const toggleRomanization = () => {
+    const next = !$romanization.get();
+    setRomanization(next);
+    media.setRomanizationActive(next);
+  };
+  const toggleTranslation = () => $translations.set(!$translations.get());
+  const shortcuts = setupShortcuts({
+    togglePlay: () => void togglePlay(),
+    seekBy: (ms) =>
+      void seekTo(Math.max(0, Math.min(SpotifyPlayer.GetDuration(), SpotifyPlayer.GetPosition() + ms))),
+    next: () => void skipNext(),
+    prev: () => void skipPrev(),
+    fullscreen: () => Fullscreen.Toggle(),
+    compact: toggleCompactMode,
+    romanization: () => {
+      if (lastLyricsData?.HasTransliterations === true) toggleRomanization();
+    },
+    translation: toggleTranslation,
+    search: () => music.open({ search: true }),
+  });
+  const settings = setupSettings({
     getPage: () => page,
     openSync: () => sync.open(),
+    openShortcuts: () => shortcuts.openHelp(),
   });
 
   // All controls live on the cover, like the extension.
   media = setupMediaBoxControls(page, {
     onToggleFullscreen: () => Fullscreen.Toggle(),
-    onToggleRomanization: () => {
-      const next = !$romanization.get();
-      $romanization.set(next);
-      if (lastLyricsData) applyLyrics(lastLyricsData, next);
-    },
-    onEnableSdk: async () => {
-      shell.setStatus("Activation de la lecture dans cet onglet…");
-      const ok = await enableSdkPlayback();
-      media.setSdkActive(ok);
-      shell.setStatus(
-        ok
-          ? "Lecture dans cet onglet activée."
-          : "Impossible d'activer la lecture ici (bloqueur Spotify ?)."
-      );
-    },
-    onTogglePip: () => {
-      // Desktop Chromium → Document PiP (full page). Mobile → video PiP overlay.
-      if (pipSupported()) void togglePip();
-      else void toggleVideoPip();
-    },
-    onSwapSides: () => swapNowBarSide(),
-    onToggleCompact: () => toggleCompactMode(),
+    onToggleRomanization: toggleRomanization,
+    onToggleTranslation: toggleTranslation,
+    onTogglePip: pip,
     onOpenSettings: () => settings.open(),
     onOpenSync: () => sync.toggle(),
     onOpenMusic: () => music.open(),
+    onOpenDevices: () => devices.open(),
+    onRevealed: () => {
+      $hintSeen.set(true);
+      page.classList.remove("sl-hint");
+    },
   });
+  media.setRomanizationActive($romanization.get());
+  $translations.subscribe((on) => media.setTranslationActive(on));
+  if (!$hintSeen.get()) page.classList.add("sl-hint");
 
-  // Narrow viewports start in compact mode automatically — reflect that in the
-  // cover control's icon.
-  media.setCompactActive(isCompactModeActive());
+  setupNextUp(page);
+  updateArtwork = setupMotionArtwork(page);
 
   const onFsChange = () => {
     const d = document as Document & { webkitFullscreenElement?: Element | null };
@@ -163,12 +201,17 @@ async function main(): Promise<void> {
     await handleRedirectCallback();
   } catch (err) {
     console.error(err);
-    shell.setStatus(String((err as Error).message ?? err));
+    shell.setStatus(String((err as Error).message ?? err), "error");
   }
 
   if (CLIENT_ID === "PUT_YOUR_SPOTIFY_CLIENT_ID_HERE") {
-    shell.setStatus("⚠ Configurez votre Client ID Spotify (config.ts).");
+    shell.setStatus("⚠ Configure ton Client ID Spotify (config.ts).", "error");
   }
+
+  onLogout((byUser) => {
+    shell.setLoggedIn(false);
+    if (!byUser) shell.setStatus("Spotify a mis fin à la session. Reconnecte-toi pour continuer.", "error");
+  });
 
   if (!isLoggedIn()) {
     shell.setLoggedIn(false);
@@ -178,24 +221,53 @@ async function main(): Promise<void> {
   shell.setLoggedIn(true);
 
   // Mirror the active Spotify device by default. Playback in this tab (SDK) is
-  // opt-in via the cover's "listen here" control — never grabbed on load.
+  // opt-in from the devices panel — never grabbed on load.
   await initPlayer(false);
   onUpdate(handleSnapshot);
-  onPlaybackError((message) => shell.setStatus(message));
+  onPlaybackError((message) => shell.setStatus(message, "error"));
+
+  window.addEventListener("offline", () =>
+    shell.setStatus("Hors ligne. Les paroles déjà chargées restent là.", "error")
+  );
+  window.addEventListener("online", () => {
+    shell.setStatus("De retour en ligne.");
+    // A track whose lyrics failed while offline gets them now.
+    const track = getSnapshot().track;
+    if (track && !lastLyricsData) void loadLyrics(track);
+  });
+
+  initAndroid({
+    toggle: () => void togglePlay(),
+    next: () => void skipNext(),
+    prev: () => void skipPrev(),
+    music: () => music.open(),
+    sync: () => sync.open(),
+    play: (uri) => {
+      if (!uri?.startsWith("spotify:")) return;
+      play(uri).catch(() => shell.setStatus("Spotify n'a pas pu lancer ce titre.", "error"));
+    },
+  });
+  offerLink();
 }
 
 function handleSnapshot(snap: AdapterSnapshot): void {
   updateNowBar(snap.track);
+  updateArtwork(snap.track);
   setWakeLockPlaying(snap.isPlaying);
   setNativePlaying(snap.isPlaying);
   setPaused(!snap.isPlaying);
+  setSyncDevice(snap.deviceName);
 
   const hasTrack = !!snap.track;
   if (hasTrack !== hadTrack) {
     hadTrack = hasTrack;
     if (!hasTrack) {
       currentTrackUri = null;
-      showNotice("Lance un morceau sur Spotify pour voir les paroles.");
+      window.clearTimeout(retryTimer);
+      showNotice("Lance un morceau sur Spotify pour voir les paroles.", {
+        label: "Choisir une musique",
+        run: () => music.open(),
+      });
     }
   }
 
@@ -205,22 +277,38 @@ function handleSnapshot(snap: AdapterSnapshot): void {
   }
 }
 
-async function loadLyrics(track: SimpleTrack): Promise<void> {
+async function loadLyrics(track: SimpleTrack, attempt = 0): Promise<void> {
+  window.clearTimeout(retryTimer);
   clearLyrics();
   showLoader(true);
-  const romanize = $romanization.get();
   const res = await fetchLyrics(track.id);
+  // The song changed while this one's lyrics were on their way.
+  if (track.uri !== currentTrackUri) return;
   showLoader(false);
 
-  if (!res.ok) {
+  // `=== false`: without strictNullChecks, `!res.ok` doesn't narrow the union.
+  if (res.ok === false) {
     lastLyricsData = null;
+    lastLyricsInfo.error = `${res.reason} (${res.status})`;
+    console.warn(`[SpicyLyrics] lyrics for ${track.id}: ${res.reason} (HTTP ${res.status})`);
     setPipLyrics(null);
     media.setRomanizationAvailable(false);
-    showNotice(NOTICES[res.reason] ?? NOTICES.error);
+    media.setTranslationAvailable(false);
+    const delay = RETRY_DELAYS_MS[res.reason]?.[attempt];
+    if (delay !== undefined && navigator.onLine) {
+      retryTimer = window.setTimeout(() => {
+        if (track.uri === currentTrackUri) void loadLyrics(track, attempt + 1);
+      }, delay);
+    }
+    showNotice(
+      NOTICES[res.reason] ?? NOTICES.error,
+      res.reason === "not-found" ? undefined : { label: "Réessayer", run: () => void loadLyrics(track) }
+    );
     return;
   }
 
   lastLyricsData = res.data;
+  lastLyricsInfo.error = "";
   setPipLyrics(res.data);
   lastLyricsInfo.type = res.data.Type ?? "—";
   lastLyricsInfo.source = res.data.source ?? "—";
@@ -231,7 +319,8 @@ async function loadLyrics(track: SimpleTrack): Promise<void> {
       : 0;
   lastLyricsInfo.translit = res.data.HasTransliterations === true;
   media.setRomanizationAvailable(res.data.HasTransliterations === true);
-  applyLyrics(res.data, romanize);
+  media.setTranslationAvailable(hasTranslations(res.data));
+  applyLyrics(res.data, $romanization.get());
 }
 
 // ?debug — a small live overlay to tell apart "API returned unsynced text"
@@ -251,7 +340,7 @@ function startDebug(): void {
       `mode:     ${s.mode}${s.deviceName ? " (" + s.deviceName + ")" : ""}`,
       `playing:  ${s.isPlaying}   pos: ${(pos / 1000).toFixed(1)}s / ${(dur / 1000).toFixed(1)}s`,
       `track:    ${s.track?.name ?? "—"}`,
-      `lyrics:   type=${lastLyricsInfo.type}  source=${lastLyricsInfo.source}  lines=${lastLyricsInfo.lines}  translit=${lastLyricsInfo.translit}`,
+      `lyrics:   type=${lastLyricsInfo.type}  source=${lastLyricsInfo.source}  lines=${lastLyricsInfo.lines}  translit=${lastLyricsInfo.translit}${lastLyricsInfo.error ? "  error=" + lastLyricsInfo.error : ""}`,
       `viewport: inner=${window.innerWidth}x${window.innerHeight}  screen=${window.screen.width}x${window.screen.height}  gap=${document.documentElement.style.getPropertyValue("--sl-viewport-gap") || "env"}`,
     ].join("\n");
   }, 300);
@@ -260,3 +349,8 @@ function startDebug(): void {
 void main().then(() => {
   if (new URLSearchParams(window.location.search).has("debug")) startDebug();
 });
+
+// Offline start and faster loads; not in the Android app, which reloads from the network.
+if (import.meta.env.PROD && "serviceWorker" in navigator && !nativeShell) {
+  window.addEventListener("load", () => void navigator.serviceWorker.register("sw.js").catch(() => undefined));
+}

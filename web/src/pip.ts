@@ -33,7 +33,7 @@ function showTabNotice(): void {
     <div class="sl-pip-notice-inner">
       <div class="sl-pip-notice-icon">🎵</div>
       <div class="sl-pip-notice-title">Lecture en Picture-in-Picture</div>
-      <div class="sl-pip-notice-sub">Les paroles s'affichent dans la fenêtre PiP. Fermez-la pour les ramener ici.</div>
+      <div class="sl-pip-notice-sub">Les paroles s'affichent dans la fenêtre PiP. Ferme-la pour les ramener ici.</div>
     </div>`;
   host.appendChild(tabNotice);
 }

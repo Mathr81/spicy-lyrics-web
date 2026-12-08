@@ -19,9 +19,10 @@ import "@fontsource-variable/inter/wght.css";
 import { PageContainer } from "../shim/PageView.ts";
 import { SpotifyPlayer, isPlaying } from "../shim/SpotifyPlayer.ts";
 import { KawarpMap } from "../shim/dynamicBackground.ts";
-import { isFloating } from "../native.ts";
 import { seekToLyricTime } from "../lineseek.ts";
+import { $lyricsSize } from "@src/utils/stores.ts";
 import { toLines } from "./amll-lines.ts";
+import { holdStill, reduceMotion } from "./apply.ts";
 
 export { mountAppleTransport } from "./apple-transport.ts";
 
@@ -81,12 +82,12 @@ function align(): void {
  * lyrics, nothing renderable, or AMLL refusing the timings) so the caller falls
  * back to the Spicy renderer.
  */
-export function showAppleLyrics(data: any, romanize: boolean): boolean {
+export function showAppleLyrics(data: any, romanize: boolean, translate: boolean): boolean {
   const page = PageContainer;
   const host = page?.querySelector<HTMLElement>(".LyricsContainer");
   if (!page || !host) return false;
 
-  const lines = toLines(data, romanize);
+  const lines = toLines(data, romanize, translate);
   if (!lines.length) return false;
 
   if (!player) {
@@ -98,6 +99,8 @@ export function showAppleLyrics(data: any, romanize: boolean): boolean {
     });
     // Covers every layout change: window, compact mode, cover side.
     new ResizeObserver(align).observe(el);
+    player.setEnableSpring(!reduceMotion.matches);
+    reduceMotion.addEventListener("change", () => player?.setEnableSpring(!reduceMotion.matches));
   }
 
   // Attached before the lines are set, so AMLL measures them at their real size.
@@ -166,9 +169,9 @@ export function setAppleBackground(cover: string | null): void {
     // Every call, not only the first: the Spicy background restarts itself on
     // each new cover.
     KawarpMap.forEach((spicy) => spicy.stop());
-    // Floating over another app it holds still, see apply.ts. AMLL's static
+    // Floating over another app, or with reduced motion, it holds still, see apply.ts. AMLL's static
     // mode still draws a new cover, then stops.
-    background.setStaticMode(isFloating());
+    background.setStaticMode(holdStill());
     void background.setAlbum(cover).catch((err) => {
       console.warn("[SpicyLyrics] Apple Music background could not load the cover", err);
     });
@@ -178,3 +181,12 @@ export function setAppleBackground(cover: string | null): void {
     setAppleBackground(null);
   }
 }
+
+// The size setting scales the font in CSS (styles.css); AMLL measures the text
+// itself, so it has to look again.
+$lyricsSize.listen(() =>
+  requestAnimationFrame(() => {
+    player?.onResize();
+    align();
+  })
+);

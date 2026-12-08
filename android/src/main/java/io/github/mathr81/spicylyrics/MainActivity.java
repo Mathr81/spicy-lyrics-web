@@ -5,12 +5,17 @@ import android.app.AlertDialog;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.PictureInPictureParams;
+import android.app.RemoteAction;
 import android.content.ActivityNotFoundException;
+import android.content.BroadcastReceiver;
 import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInstaller;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.drawable.Icon;
 import android.media.MediaMetadata;
 import android.media.session.MediaController;
 import android.media.session.MediaSessionManager;
@@ -24,6 +29,8 @@ import android.util.Log;
 import android.util.Rational;
 import android.view.HapticFeedbackConstants;
 import android.webkit.JavascriptInterface;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -36,8 +43,11 @@ import org.json.JSONObject;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.URL;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Scanner;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * The whole app: the hosted web page in a WebView drawn under the system bars,
@@ -59,6 +69,9 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private boolean playing;
+    // The page's settings (Réglages → Appareil), pushed by web/src/android.ts.
+    private boolean lockScreenPref = true;
+    private boolean autoFloatPref = true;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -66,9 +79,6 @@ public class MainActivity extends Activity {
         // Edge to edge: the page gets the full window and keeps its own content
         // clear of the bars with env(safe-area-inset-*).
         getWindow().setDecorFitsSystemWindows(false);
-        // Lyrics are for reading with the phone put down: still there after the
-        // screen was locked, without unlocking.
-        setShowWhenLocked(true);
 
         web = new WebView(this);
         web.setBackgroundColor(Color.BLACK);
@@ -94,11 +104,122 @@ public class MainActivity extends Activity {
                 }
                 return true;
             }
+
+            // No network at launch: a page that says so, instead of the WebView's.
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request.isForMainFrame()) view.loadDataWithBaseURL(null, OFFLINE_PAGE, "text/html", "utf-8", null);
+            }
+
+            // The page's renderer died (out of memory): start over rather than
+            // leave a dead WebView on screen.
+            @Override
+            public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                recreate();
+                return true;
+            }
         });
         setContentView(web);
-        web.loadUrl(BuildConfig.APP_URL);
+        String start = startUrl(getIntent());
+        web.loadUrl(start != null ? start : BuildConfig.APP_URL);
 
+        registerReceiver(pipButtons, new IntentFilter(PIP_ACTION), Context.RECEIVER_NOT_EXPORTED);
         checkForUpdate();
+    }
+
+    private static final String OFFLINE_PAGE = "<!doctype html><html lang=fr><meta name=viewport content='width=device-width,initial-scale=1'>"
+            + "<body style='margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;"
+            + "background:#000;color:#fff;font:16px system-ui,sans-serif;text-align:center;padding:24px;box-sizing:border-box'>"
+            + "<div style='font-size:22px;font-weight:700'>Pas de connexion</div>"
+            + "<div style='color:#aaa'>Spicy Lyrics a besoin d'internet pour charger les paroles.</div>"
+            + "<button onclick='SpicyNative.retry()' style='font:inherit;font-weight:600;padding:12px 28px;border:0;border-radius:999px;"
+            + "background:#1db954;color:#fff'>Réessayer</button></body></html>";
+
+    @JavascriptInterface
+    public void retry() {
+        runOnUiThread(() -> web.loadUrl(BuildConfig.APP_URL));
+    }
+
+    /** The installed app's build number, shown in the page's settings. */
+    @JavascriptInterface
+    public int version() {
+        return BuildConfig.VERSION_CODE;
+    }
+
+    // Android's back button closes the page's open panel first; with none, the
+    // app goes to the background as usual.
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        web.evaluateJavascript("!!(window.__spicyBack&&window.__spicyBack())", closed -> {
+            if (!"true".equals(closed)) MainActivity.super.onBackPressed();
+        });
+    }
+
+    // --- What reaches the app from outside ----------------------------------
+    // The login back from the browser, a shared Spotify link, a launcher shortcut.
+
+    private static final Pattern TRACK_LINK = Pattern.compile("open\\.spotify\\.com/(?:intl-[a-z]+/)?track/([0-9A-Za-z]{22})");
+
+    /** The page to load for this intent at launch, or null for the plain one. */
+    private String startUrl(Intent intent) {
+        Uri app = Uri.parse(BuildConfig.APP_URL);
+        Uri data = intent.getData();
+        if (data != null && "spicylyrics".equals(data.getScheme()) && "auth".equals(data.getHost())) {
+            // The page finishes the login: it holds the PKCE verifier.
+            return app.buildUpon().encodedQuery(data.getEncodedQuery()).build().toString();
+        }
+        String[] command = command(intent);
+        if (command == null) return null;
+        Uri.Builder url = app.buildUpon().appendQueryParameter("cmd", command[0]);
+        if (command[1] != null) url.appendQueryParameter("arg", command[1]);
+        return url.build().toString();
+    }
+
+    /** {name, argument} of the page command this intent asks for, or null. */
+    private static String[] command(Intent intent) {
+        Uri data = intent.getData();
+        if (data != null && "spicylyrics".equals(data.getScheme()) && "open".equals(data.getHost())) {
+            String panel = data.getQueryParameter("panel");
+            if ("music".equals(panel) || "sync".equals(panel)) return new String[] {panel, null};
+        }
+        if (Intent.ACTION_SEND.equals(intent.getAction())) {
+            String text = intent.getStringExtra(Intent.EXTRA_TEXT);
+            Matcher m = text == null ? null : TRACK_LINK.matcher(text);
+            if (m != null && m.find()) return new String[] {"play", "spotify:track:" + m.group(1)};
+        }
+        return null;
+    }
+
+    private void handleIntent(Intent intent) {
+        Uri data = intent.getData();
+        if (data != null && "spicylyrics".equals(data.getScheme()) && "auth".equals(data.getHost())) {
+            web.loadUrl(startUrl(intent));
+            return;
+        }
+        String[] command = command(intent);
+        if (command == null) return;
+        tellPage("__spicyCommand", JSONObject.quote(command[0])
+                + (command[1] != null ? "," + JSONObject.quote(command[1]) : ""));
+    }
+
+    // --- The login, in the browser ------------------------------------------
+    // Google and Apple refuse to sign in inside an app's WebView. A Custom Tab
+    // (where the browser offers one) keeps the user in the app's task.
+
+    @JavascriptInterface
+    public void openAuth(String url) {
+        Uri uri = Uri.parse(url);
+        if (!"https".equals(uri.getScheme()) || !"accounts.spotify.com".equals(uri.getHost())) return;
+        runOnUiThread(() -> {
+            Bundle extras = new Bundle();
+            extras.putBinder("android.support.customtabs.extra.SESSION", null);
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, uri).putExtras(extras));
+            } catch (ActivityNotFoundException e) {
+                web.loadUrl(url); // no browser at all: the WebView will have to do
+            }
+        });
     }
 
     @Override
@@ -110,6 +231,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         unlinkSpotify();
+        unregisterReceiver(pipButtons);
         super.onDestroy();
     }
 
@@ -137,23 +259,77 @@ public class MainActivity extends Activity {
         runOnUiThread(() -> {
             playing = on;
             setPictureInPictureParams(pipParams());
+            applyLockScreen();
         });
     }
 
+    @JavascriptInterface
+    public void setAutoFloat(boolean on) {
+        runOnUiThread(() -> {
+            autoFloatPref = on;
+            setPictureInPictureParams(pipParams());
+        });
+    }
+
+    // Lyrics are for reading with the phone put down: while a song plays, still
+    // there after the screen was locked, without unlocking.
+    @JavascriptInterface
+    public void setLockScreen(boolean on) {
+        runOnUiThread(() -> {
+            lockScreenPref = on;
+            applyLockScreen();
+        });
+    }
+
+    private void applyLockScreen() {
+        setShowWhenLocked(lockScreenPref && playing);
+    }
+
     private PictureInPictureParams pipParams() {
-        PictureInPictureParams.Builder params =
-                new PictureInPictureParams.Builder().setAspectRatio(new Rational(4, 3));
+        PictureInPictureParams.Builder params = new PictureInPictureParams.Builder()
+                .setAspectRatio(new Rational(4, 3))
+                .setActions(pipActions());
         // Android 12+ shrinks the app by itself on the way home, gesture included.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(playing);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) params.setAutoEnterEnabled(playing && autoFloatPref);
         return params.build();
     }
 
     @Override
     protected void onUserLeaveHint() {
         super.onUserLeaveHint();
-        if (playing && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+        if (playing && autoFloatPref && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
             enterPictureInPictureMode(pipParams());
         }
+    }
+
+    // The floating window's own buttons. Android hands it no other touch.
+    private static final String PIP_ACTION = "io.github.mathr81.spicylyrics.PIP";
+
+    private final BroadcastReceiver pipButtons = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            String command = intent.getStringExtra("command");
+            if ("toggle".equals(command) || "next".equals(command) || "prev".equals(command)) {
+                tellPage("__spicyCommand", JSONObject.quote(command));
+            }
+        }
+    };
+
+    private List<RemoteAction> pipActions() {
+        List<RemoteAction> actions = new ArrayList<>();
+        actions.add(pipAction(0, "prev", R.drawable.pip_prev, "Précédent"));
+        actions.add(playing
+                ? pipAction(1, "toggle", R.drawable.pip_pause, "Pause")
+                : pipAction(1, "toggle", R.drawable.pip_play, "Lecture"));
+        actions.add(pipAction(2, "next", R.drawable.pip_next, "Suivant"));
+        return actions;
+    }
+
+    private RemoteAction pipAction(int request, String command, int icon, String title) {
+        Intent intent = new Intent(PIP_ACTION).setPackage(getPackageName()).putExtra("command", command);
+        PendingIntent pending = PendingIntent.getBroadcast(this, request, intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        return new RemoteAction(Icon.createWithResource(this, icon), title, title, pending);
     }
 
     @Override
@@ -322,7 +498,8 @@ public class MainActivity extends Activity {
                     JSONArray assets = release.getJSONArray("assets");
                     if (version > BuildConfig.VERSION_CODE && assets.length() > 0) {
                         String apk = assets.getJSONObject(0).getString("browser_download_url");
-                        runOnUiThread(() -> offerUpdate(version, apk));
+                        String notes = release.optString("body", "").trim();
+                        runOnUiThread(() -> offerUpdate(version, apk, notes));
                     }
                     return;
                 }
@@ -341,12 +518,13 @@ public class MainActivity extends Activity {
     }
 
     // Asked rather than done silently: installing ends the running app.
-    private void offerUpdate(int version, String apkUrl) {
+    private void offerUpdate(int version, String apkUrl, String notes) {
         if (isFinishing() || isDestroyed()) return;
+        String message = "Version " + version + " (installée : " + BuildConfig.VERSION_CODE + ").";
+        if (!notes.isEmpty()) message += "\n\n" + notes;
         new AlertDialog.Builder(this)
                 .setTitle("Mise à jour disponible")
-                .setMessage("La version " + version + " de l'app est prête (vous avez la "
-                        + BuildConfig.VERSION_CODE + ").")
+                .setMessage(message)
                 .setNegativeButton("Plus tard", null)
                 .setPositiveButton("Installer", (dialog, which) -> install(apkUrl))
                 .show();
@@ -387,6 +565,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (!intent.hasExtra(PackageInstaller.EXTRA_STATUS)) {
+            handleIntent(intent);
+            return;
+        }
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_SUCCESS);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
             // The system's own "install this update?" screen.

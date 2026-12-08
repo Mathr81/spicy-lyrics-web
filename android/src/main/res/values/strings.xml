@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Launcher shortcuts (xml/shortcuts.xml): a long press on the app icon. -->
+    <string name="shortcut_music">Rechercher</string>
+    <string name="shortcut_music_long">Rechercher une musique</string>
+    <string name="shortcut_sync">Synchro</string>
+    <string name="shortcut_sync_long">Régler la synchro des paroles</string>
+</resources>

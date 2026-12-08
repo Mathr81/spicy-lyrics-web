@@ -64,6 +64,13 @@ function apply(): void {
  * off while the page is in a window. No-op outside an installed iOS/iPadOS PWA.
  */
 export function initViewport(): void {
+  // Pinch-zoom stays locked where the page is an app (installed, or the Android
+  // one), and is given back in a browser tab, where it is a reader's right.
+  if (!isStandalone() && !(window as any).SpicyNative) {
+    document
+      .querySelector('meta[name="viewport"]')
+      ?.setAttribute("content", "width=device-width, initial-scale=1.0, viewport-fit=cover");
+  }
   if (!IS_IOS || !isStandalone()) return;
   document.documentElement.classList.add("sl-ios-standalone");
   apply();

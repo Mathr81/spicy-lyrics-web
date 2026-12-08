@@ -25,7 +25,7 @@ function toWords(syllables: any[], romanize: boolean): LyricWord[] {
   return out;
 }
 
-export function toLines(data: any, romanize: boolean): LyricLine[] {
+export function toLines(data: any, romanize: boolean, translate = true): LyricLine[] {
   const lines: LyricLine[] = [];
   const push = (
     words: LyricWord[],
@@ -37,6 +37,7 @@ export function toLines(data: any, romanize: boolean): LyricLine[] {
     translatedLyric = ""
   ) => {
     if (!words.some((w) => w.word.trim())) return;
+    if (!translate) translatedLyric = "";
     const startTime = ms(timed.StartTime);
     lines.push({
       words,

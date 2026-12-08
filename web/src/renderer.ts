@@ -3,7 +3,15 @@
 // `lyrics:apply` scroll-init that PageView normally owns) and exposes helpers to
 // update the NowBar metadata and show notices.
 import { setPageContainer } from "./shim/PageView.ts";
-import { $creditsFollowLastLine, $duetLinePadding, $lyricsContainerExists } from "@src/utils/stores.ts";
+import {
+  $creditsFollowLastLine,
+  $duetLinePadding,
+  $lineHoverBackground,
+  $lyricsContainerExists,
+  $lyricsSize,
+  persistAtom,
+} from "@src/utils/stores.ts";
+import { $nowBarSide, $romanization } from "@src/utils/uiState.ts";
 import Global from "@src/components/Global/Global.ts";
 import { ScrollingIntervalTime } from "@src/utils/Lyrics/lyrics.ts";
 import { IntervalManager } from "@src/utils/IntervalManager.ts";
@@ -15,7 +23,7 @@ import {
   ResetLastLine,
 } from "@src/utils/Scrolling/ScrollToActiveLine.ts";
 import { ScrollSimplebar } from "@src/utils/Scrolling/Simplebar/ScrollSimplebar.ts";
-import { triggerRemeasureLV } from "@src/utils/Lyrics/LyricsVirtualizer.ts";
+import { lyricsSizeChanged, triggerRemeasureLV } from "@src/utils/Lyrics/LyricsVirtualizer.ts";
 import ApplyDynamicBackground from "./shim/dynamicBackground.ts";
 import { EnableCompactMode, DisableCompactMode } from "./shim/CompactMode.ts";
 import {
@@ -31,7 +39,7 @@ import {
 } from "@src/utils/experiments.ts";
 import type { SimpleTrack } from "./spotify/api.ts";
 import { enableLineSeek } from "./lineseek.ts";
-import { syncAppleChrome } from "./lyrics/apply.ts";
+import { $translations, syncAppleChrome } from "./lyrics/apply.ts";
 
 // iOS/iPadOS Safari throttles `scroll-behavior: smooth`, which makes the
 // active-line auto-scroll crawl and the lyrics drift. Detect it so the CSS can
@@ -57,6 +65,7 @@ const PAGE_HTML = `
             <div class="Artists"><span></span></div>
           </div>
           <button class="sl-mini-play" type="button" aria-label="Lecture"></button>
+          <button class="sl-more" type="button" aria-label="Commandes"><svg viewBox="0 0 24 24" width="24" height="24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg></button>
         </div>
       </div>
     </div>
@@ -72,9 +81,10 @@ const PAGE_HTML = `
 `;
 
 let page: HTMLElement | null = null;
-// null = follow the automatic narrow-viewport heuristic; true/false = the user
-// forced compact mode on/off from the cover control.
-let manualCompact: boolean | null = null;
+
+export type Layout = "auto" | "compact" | "wide";
+/** Settings → "Disposition". Auto: compact in a narrow window (phone, Split View). */
+export const $layout = persistAtom<Layout>("web:layout", "auto");
 
 export function buildPage(root: HTMLElement): HTMLElement {
   const el = document.createElement("div");
@@ -82,12 +92,15 @@ export function buildPage(root: HTMLElement): HTMLElement {
   // The standalone page is the extension's fullscreen lyrics composition.
   el.classList.add("SpicyRenderer", "UseSpicyFont", "Fullscreen");
   // The NowBar starts on the left; the side-swap control flips this pair.
-  el.classList.add("NowBarSide__Left");
+  el.classList.add($nowBarSide.get() === "right" ? "NowBarSide__Right" : "NowBarSide__Left");
   // The page-level mirror of the NowBar's `.Active`, which the engine CSS keys
   // the lyrics column's offset on. The NowBar is always open here.
   el.classList.add("NowBarStatus__Open");
   if (IS_IOS) el.classList.add("iOS");
   el.innerHTML = PAGE_HTML;
+  if ($nowBarSide.get() === "right") {
+    el.querySelector(".NowBar")!.classList.replace("LeftSide", "RightSide");
+  }
   root.appendChild(el);
   // Experiments implemented as a page class (the loading skeleton, the glass
   // progress bar…) are kept in sync here, as the extension's PageView does.
@@ -97,6 +110,18 @@ export function buildPage(root: HTMLElement): HTMLElement {
   // Settings the engine CSS reads as page classes, kept in sync as PageView does.
   $duetLinePadding.subscribe((v) => el.classList.toggle("DuetLinePadding", v));
   $creditsFollowLastLine.subscribe((v) => el.classList.toggle("CreditsFollowLastLine", v));
+  $lineHoverBackground.subscribe((v) => el.classList.toggle("NoLineHoverBackground", !v));
+  // Synchronous: the virtualizer watches the rows open inside this flip (apply.ts).
+  $romanization.subscribe((v) => el.classList.toggle("RomanizedRowsShown", v));
+  el.classList.toggle("sl-translations", $translations.get());
+  // CSS sizes the text; the list's cached row heights and scroll position follow.
+  el.style.setProperty("--SL-LyricsScale", String($lyricsSize.get() / 100));
+  $lyricsSize.listen((v, previous) => {
+    el.style.setProperty("--SL-LyricsScale", String(v / 100));
+    lyricsSizeChanged(v / previous);
+    ResetLastLine();
+    QueueForceScroll();
+  });
 
   page = el;
   setPageContainer(el);
@@ -109,14 +134,18 @@ export function buildPage(root: HTMLElement): HTMLElement {
   // controls preserved — instead of the wide side-by-side composition.
   const compactMq = window.matchMedia("(max-width: 680px)");
   const applyCompact = () => {
-    // A manual toggle (the cover's compact-mode control) wins over the automatic
-    // narrow-viewport heuristic until the user clears it.
-    if (manualCompact !== null) return;
-    if (compactMq.matches) EnableCompactMode();
+    const layout = $layout.get();
+    const compact = layout === "auto" ? compactMq.matches : layout === "compact";
+    el.classList.toggle("ForcedCompactMode", layout === "compact");
+    if (compact === el.classList.contains("CompactMode")) return;
+    if (compact) EnableCompactMode();
     else DisableCompactMode();
+    ResetLastLine();
+    QueueForceScroll();
   };
   applyCompact();
   compactMq.addEventListener("change", applyCompact);
+  $layout.listen(applyCompact);
 
   // Continuous auto-scroll to the active line (app.tsx runs this globally).
   new IntervalManager(ScrollingIntervalTime, () => {
@@ -142,13 +171,14 @@ export function getContentBox(): HTMLElement | null {
   return page?.querySelector<HTMLElement>(".ContentBox") ?? null;
 }
 
-// Flip the cover ↔ lyrics sides, mirroring the extension's NowBar side-swap
-// (ViewControls → NowBarSideToggle). Toggles the same classes the engine CSS
-// keys off, then re-centres the active line.
-export function swapNowBarSide(): void {
+// Put the cover on one side, mirroring the extension's NowBar side-swap. Toggles
+// the same classes the engine CSS keys off, then re-centres the active line.
+// Remembered (Settings → "Pochette").
+export function setNowBarSide(side: "left" | "right"): void {
   const nowBar = page?.querySelector<HTMLElement>(".ContentBox .NowBar");
+  $nowBarSide.set(side);
   if (!page || !nowBar) return;
-  const toRight = nowBar.classList.contains("LeftSide");
+  const toRight = side === "right";
   nowBar.classList.toggle("LeftSide", !toRight);
   nowBar.classList.toggle("RightSide", toRight);
   page.classList.toggle("NowBarSide__Left", !toRight);
@@ -157,22 +187,9 @@ export function swapNowBarSide(): void {
   QueueForceScroll();
 }
 
-// Toggle the extension's compact layout (small cover + metadata stacked above
-// full-width lyrics) from the cover control. Returns the new state.
-export function toggleCompactMode(): boolean {
-  if (!page) return false;
-  const enabled = !page.classList.contains("CompactMode");
-  manualCompact = enabled;
-  if (enabled) {
-    page.classList.add("ForcedCompactMode");
-    EnableCompactMode();
-  } else {
-    page.classList.remove("ForcedCompactMode");
-    DisableCompactMode();
-  }
-  ResetLastLine();
-  QueueForceScroll();
-  return enabled;
+/** The C shortcut: the other layout than the one showing, kept as a choice. */
+export function toggleCompactMode(): void {
+  $layout.set(page?.classList.contains("CompactMode") ? "wide" : "compact");
 }
 
 export function isCompactModeActive(): boolean {
@@ -219,11 +236,22 @@ export function showLoader(show: boolean): void {
   loader?.classList.toggle("active", show);
 }
 
-export function showNotice(text: string): void {
+export function showNotice(text: string, action?: { label: string; run: () => void }): void {
   const container = page?.querySelector<HTMLElement>(".LyricsContainer .LyricsContent");
   if (!container) return;
-  container.innerHTML = `
-    <div class="LyricsNotice">
-      <p class="notice-descriptor">${text}</p>
-    </div>`;
+  const notice = document.createElement("div");
+  notice.className = "LyricsNotice";
+  const p = document.createElement("p");
+  p.className = "notice-descriptor";
+  p.textContent = text;
+  notice.appendChild(p);
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "sl-notice-action";
+    button.textContent = action.label;
+    button.addEventListener("click", action.run);
+    notice.appendChild(button);
+  }
+  container.replaceChildren(notice);
 }

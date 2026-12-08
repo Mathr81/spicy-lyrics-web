@@ -4,7 +4,6 @@
 // feels identical, wired to the standalone Spotify adapter.
 import { Icons } from "@src/components/Styling/Icons.ts";
 import { Spring } from "@src/modules/Spring.ts";
-import { SDK_SUPPORTED } from "./config.ts";
 import { pipSupported } from "./pip.ts";
 import { videoPipSupported } from "./mobilepip.ts";
 import { SpotifyPlayer } from "./shim/SpotifyPlayer.ts";
@@ -27,8 +26,11 @@ export function fmt(ms: number): string {
   return `${m}:${s.toString().padStart(2, "0")}`;
 }
 
-// A monitor glyph for the "play in this browser" (SDK opt-in) control.
-const DEVICE_ICON = `<svg class="NoFill" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg>`;
+// A speaker: the Spotify Connect devices (devices.ts).
+const DEVICE_ICON = `<svg class="NoFill" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="2" width="14" height="20" rx="2"/><circle cx="12" cy="14" r="4"/><path d="M12 6h.01"/></svg>`;
+
+// Two scripts side by side: the translation under each line.
+const TRANSLATE_ICON = `<svg class="NoFill" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>`;
 
 // A list with a note: the queue and the search (music.ts).
 const MUSIC_ICON = `<svg class="NoFill" xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h12"/><path d="M3 12h8"/><path d="M3 18h6"/><path d="M17 18V8l4-1"/><circle cx="15" cy="18" r="2"/></svg>`;
@@ -39,20 +41,36 @@ const SYNC_ICON = `<svg class="NoFill" xmlns="http://www.w3.org/2000/svg" width=
 export interface MediaBoxCallbacks {
   onToggleFullscreen: () => void;
   onToggleRomanization: () => void;
-  onEnableSdk: () => void;
+  onToggleTranslation: () => void;
   onTogglePip: () => void;
-  onSwapSides: () => void;
-  onToggleCompact: () => boolean;
   onOpenSettings: () => void;
   onOpenSync: () => void;
   onOpenMusic: () => void;
+  onOpenDevices: () => void;
+  /** The controls were shown by hand once (first-run hint, main.ts). */
+  onRevealed: () => void;
 }
 
 export interface MediaBoxHandle {
   setRomanizationAvailable: (v: boolean) => void;
+  setRomanizationActive: (v: boolean) => void;
+  setTranslationAvailable: (v: boolean) => void;
+  setTranslationActive: (v: boolean) => void;
   setFullscreenActive: (v: boolean) => void;
-  setSdkActive: (v: boolean) => void;
-  setCompactActive: (v: boolean) => void;
+}
+
+/** A div or an engine SVG made to act as a button: focusable, named, Enter/Space. */
+function asButton(el: Element, label: string): void {
+  el.setAttribute("role", "button");
+  el.setAttribute("tabindex", "0");
+  el.setAttribute("aria-label", label);
+  el.addEventListener("keydown", (e) => {
+    const key = (e as KeyboardEvent).key;
+    if (key !== "Enter" && key !== " ") return;
+    e.preventDefault();
+    e.stopPropagation();
+    el.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  });
 }
 
 export function setupMediaBoxControls(
@@ -78,19 +96,20 @@ export function setupMediaBoxControls(
     "requestFullscreen" in el ||
     "webkitRequestFullscreen" in el
   );
-  const sdkSupported = SDK_SUPPORTED;
-
+  // The layout choices (compact, cover side) live in Settings; the cover keeps
+  // what is reached for while listening.
+  const control = (cls: string, label: string, icon: string, hidden = false) =>
+    `<button class="ViewControl ${cls}" type="button" title="${label}" aria-label="${label}"${hidden ? " hidden" : ""}>${icon}</button>`;
   mediaContent.innerHTML = `
     <div class="ViewControls">
-      <button class="ViewControl CompactModeToggle" title="Mode compact">${Icons.EnableCompactModeIcon}</button>
-      <button class="ViewControl NowBarSideToggle" title="Inverser la cover et les paroles">${Icons.NowBarSideSwap}</button>
-      <button class="ViewControl RomanizationToggle" title="Romanisation" hidden>${Icons.EnableRomanization}</button>
-      ${sdkSupported ? `<button class="ViewControl ListenHere" title="Écouter dans cet onglet">${DEVICE_ICON}</button>` : ""}
-      ${pipSupported() || videoPipSupported() ? `<button class="ViewControl PipToggle" title="Picture-in-Picture">${Icons.PiPMode}</button>` : ""}
-      ${fullscreenSupported ? `<button class="ViewControl FullscreenToggle" title="Plein écran">${Icons.Fullscreen}</button>` : ""}
-      <button class="ViewControl MusicToggle" title="File d'attente et recherche">${MUSIC_ICON}</button>
-      <button class="ViewControl SyncToggle" title="Synchro des paroles">${SYNC_ICON}</button>
-      <button class="ViewControl SettingsToggle" title="Réglages">${Icons.Settings}</button>
+      ${control("RomanizationToggle", "Romanisation (R)", Icons.EnableRomanization, true)}
+      ${control("TranslationToggle", "Traduction (T)", TRANSLATE_ICON, true)}
+      ${control("DevicesToggle", "Appareils et volume", DEVICE_ICON)}
+      ${pipSupported() || videoPipSupported() ? control("PipToggle", "Fenêtre flottante", Icons.PiPMode) : ""}
+      ${fullscreenSupported ? control("FullscreenToggle", "Plein écran (F)", Icons.Fullscreen) : ""}
+      ${control("MusicToggle", "File d'attente et recherche (/)", MUSIC_ICON)}
+      ${control("SyncToggle", "Synchro des paroles", SYNC_ICON)}
+      ${control("SettingsToggle", "Réglages", Icons.Settings)}
     </div>
     <div class="PlaybackControls">
       <div class="PlaybackControl ShuffleToggle">${Icons.Shuffle}</div>
@@ -101,33 +120,26 @@ export function setupMediaBoxControls(
     </div>
     <div class="Timeline">
       <span class="Time Position">0:00</span>
-      <div class="SliderBar" style="--SliderProgress: 0"><div class="Handle"></div></div>
+      <div class="SliderBar" style="--SliderProgress: 0" role="slider" tabindex="0" aria-label="Position dans le titre" aria-valuemin="0"><div class="Handle"></div></div>
       <span class="Time Duration">0:00</span>
     </div>
+    <button class="sl-device-chip" type="button" hidden></button>
   `;
 
   const fullBtn = mediaContent.querySelector<HTMLElement>(".FullscreenToggle");
   const romBtn = mediaContent.querySelector<HTMLElement>(".RomanizationToggle");
-  const listenBtn = mediaContent.querySelector<HTMLElement>(".ListenHere");
+  const transBtn = mediaContent.querySelector<HTMLElement>(".TranslationToggle");
   const pipBtn = mediaContent.querySelector<HTMLElement>(".PipToggle");
-  const swapBtn = mediaContent.querySelector<HTMLElement>(".NowBarSideToggle");
-  const compactBtn = mediaContent.querySelector<HTMLElement>(".CompactModeToggle");
-  const settingsBtn = mediaContent.querySelector<HTMLElement>(".SettingsToggle");
+  const deviceChip = mediaContent.querySelector<HTMLButtonElement>(".sl-device-chip")!;
   fullBtn?.addEventListener("click", cb.onToggleFullscreen);
   romBtn?.addEventListener("click", cb.onToggleRomanization);
-  listenBtn?.addEventListener("click", cb.onEnableSdk);
+  transBtn?.addEventListener("click", cb.onToggleTranslation);
   pipBtn?.addEventListener("click", cb.onTogglePip);
-  swapBtn?.addEventListener("click", cb.onSwapSides);
-  settingsBtn?.addEventListener("click", cb.onOpenSettings);
-  mediaContent.querySelector<HTMLElement>(".SyncToggle")?.addEventListener("click", cb.onOpenSync);
-  mediaContent.querySelector<HTMLElement>(".MusicToggle")?.addEventListener("click", cb.onOpenMusic);
-  const setCompactIcon = (active: boolean) => {
-    if (compactBtn)
-      compactBtn.innerHTML = active
-        ? Icons.DisableCompactModeIcon
-        : Icons.EnableCompactModeIcon;
-  };
-  compactBtn?.addEventListener("click", () => setCompactIcon(cb.onToggleCompact()));
+  mediaContent.querySelector(".SettingsToggle")?.addEventListener("click", cb.onOpenSettings);
+  mediaContent.querySelector(".SyncToggle")?.addEventListener("click", cb.onOpenSync);
+  mediaContent.querySelector(".MusicToggle")?.addEventListener("click", cb.onOpenMusic);
+  mediaContent.querySelector(".DevicesToggle")?.addEventListener("click", cb.onOpenDevices);
+  deviceChip.addEventListener("click", cb.onOpenDevices);
 
   const playToggle = mediaContent.querySelector<HTMLElement>(".PlayStateToggle")!;
   const prev = mediaContent.querySelector<HTMLElement>(".PrevTrack")!;
@@ -137,6 +149,11 @@ export function setupMediaBoxControls(
   const slider = mediaContent.querySelector<HTMLElement>(".SliderBar")!;
   const posEl = mediaContent.querySelector<HTMLElement>(".Time.Position")!;
   const durEl = mediaContent.querySelector<HTMLElement>(".Time.Duration")!;
+  asButton(shuffle, "Lecture aléatoire");
+  asButton(prev, "Titre précédent");
+  asButton(playToggle, "Lecture");
+  asButton(next, "Titre suivant");
+  asButton(loop, "Répéter");
 
   // Press feedback (matches the extension's .Pressed class).
   for (const ctrl of mediaContent.querySelectorAll<HTMLElement>(".PlaybackControl")) {
@@ -187,6 +204,25 @@ export function setupMediaBoxControls(
     void seekTo(fractionFromEvent(e) * SpotifyPlayer.GetDuration());
   });
   timeline.addEventListener("pointercancel", stopSeeking);
+  // Keyboard: arrows by 5 s, Page keys by 30 s, Home and End.
+  slider.addEventListener("keydown", (e) => {
+    const dur = SpotifyPlayer.GetDuration();
+    const pos = SpotifyPlayer.GetPosition();
+    const by: Record<string, number> = {
+      ArrowLeft: -5000,
+      ArrowDown: -5000,
+      ArrowRight: 5000,
+      ArrowUp: 5000,
+      PageDown: -30000,
+      PageUp: 30000,
+      Home: -Infinity,
+      End: Infinity,
+    };
+    if (!(e.key in by) || dur <= 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void seekTo(Math.min(dur - 1000, Math.max(0, pos + by[e.key])));
+  });
 
   // --- Timeline tick ---
   setInterval(() => {
@@ -196,6 +232,9 @@ export function setupMediaBoxControls(
     posEl.textContent = fmt(pos);
     durEl.textContent = fmt(dur);
     slider.style.setProperty("--SliderProgress", `${dur > 0 ? pos / dur : 0}`);
+    slider.setAttribute("aria-valuemax", String(Math.round(dur / 1000)));
+    slider.setAttribute("aria-valuenow", String(Math.round(pos / 1000)));
+    slider.setAttribute("aria-valuetext", `${fmt(pos)} sur ${fmt(dur)}`);
   }, 250);
 
   // Phone layout only (CSS shows it there): play/pause without opening the cover.
@@ -212,9 +251,19 @@ export function setupMediaBoxControls(
     playToggle.classList.toggle("Playing", s.isPlaying);
     playToggle.classList.toggle("Paused", !s.isPlaying);
     playToggle.innerHTML = s.isPlaying ? Icons.Pause : Icons.Play;
+    playToggle.setAttribute("aria-label", s.isPlaying ? "Pause" : "Lecture");
     shuffle.classList.toggle("Enabled", s.shuffle);
+    shuffle.setAttribute("aria-pressed", String(s.shuffle));
     loop.classList.toggle("Enabled", s.repeat !== "off");
     loop.innerHTML = s.repeat === "track" ? Icons.LoopTrack : Icons.Loop;
+    loop.setAttribute(
+      "aria-label",
+      s.repeat === "track" ? "Répéter : ce titre" : s.repeat === "context" ? "Répéter : tout" : "Répéter : non"
+    );
+    // Where the lyrics come from, when it is not obvious: another device.
+    const elsewhere = s.deviceName && s.mode === "connect" ? s.deviceName : null;
+    deviceChip.hidden = !elsewhere;
+    deviceChip.textContent = elsewhere ? `Sur ${elsewhere}` : "";
   };
   onUpdate(applyState);
   applyState();
@@ -276,6 +325,16 @@ export function setupMediaBoxControls(
     lastMove = performance.now();
     kick();
   });
+  // The keyboard reaches the controls too: they show while one has the focus.
+  mediaBox.addEventListener("focusin", () => {
+    mediaHover = true;
+    kick();
+  });
+  mediaBox.addEventListener("focusout", (e) => {
+    if (mediaBox.contains(e.relatedTarget as Node | null)) return;
+    mediaHover = false;
+    kick();
+  });
 
   // --- Touch: tap to reveal ---
   // Touch screens have no hover, so a tap on the cover (or, on a phone, on the
@@ -294,6 +353,7 @@ export function setupMediaBoxControls(
   let swallowClick = false;
 
   const setRevealed = (v: boolean) => {
+    if (v) cb.onRevealed();
     revealed = v;
     mediaHover = v;
     page.classList.toggle("sl-controls-live", v);
@@ -313,7 +373,7 @@ export function setupMediaBoxControls(
       swallowClick = false;
       if (e.pointerType === "mouse") return;
       const target = e.target as Element;
-      if (target.closest(".sl-mini-play")) return;
+      if (target.closest(".sl-mini-play, .sl-more")) return;
       if (!revealed && (mediaBox.contains(target) || target.closest(".Metadata"))) {
         e.stopPropagation();
         swallowClick = true;
@@ -365,18 +425,35 @@ export function setupMediaBoxControls(
     true
   );
 
+  // Phone layouts: a button that always shows, for whoever doesn't think of
+  // tapping the cover.
+  page.querySelector(".NowBar .Header .sl-more")?.addEventListener("click", () => {
+    setRevealed(!revealed);
+  });
+  // Mouse users get the controls on hover; mark that as found too.
+  mediaBox.addEventListener("pointerenter", (e) => {
+    if (e.pointerType === "mouse") cb.onRevealed();
+  });
+
+  const setPressed = (btn: HTMLElement | null, on: boolean) => btn?.setAttribute("aria-pressed", String(on));
   return {
     setRomanizationAvailable(v) {
       if (romBtn) romBtn.hidden = !v;
     },
+    setRomanizationActive(v) {
+      if (romBtn) romBtn.innerHTML = v ? Icons.DisableRomanization : Icons.EnableRomanization;
+      setPressed(romBtn, v);
+    },
+    setTranslationAvailable(v) {
+      if (transBtn) transBtn.hidden = !v;
+    },
+    setTranslationActive(v) {
+      transBtn?.classList.toggle("sl-on", v);
+      setPressed(transBtn, v);
+    },
     setFullscreenActive(v) {
       if (fullBtn) fullBtn.innerHTML = v ? Icons.CloseFullscreen : Icons.Fullscreen;
-    },
-    setSdkActive(v) {
-      if (listenBtn) listenBtn.hidden = v;
-    },
-    setCompactActive(v) {
-      setCompactIcon(v);
+      fullBtn?.setAttribute("aria-label", v ? "Quitter le plein écran (F)" : "Plein écran (F)");
     },
   };
 }

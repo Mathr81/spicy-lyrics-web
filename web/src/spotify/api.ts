@@ -26,6 +26,8 @@ export interface SimpleTrack {
   /** The smallest cover, for lists. Only on tracks read from the Web API. */
   thumb?: string | null;
   durationMs: number;
+  /** The album's id, for its animated cover. Only on tracks read from the Web API. */
+  albumId?: string | null;
 }
 
 function coverFrom(images: { url: string; width: number }[] | undefined): string | null {
@@ -47,15 +49,148 @@ function toSimpleTrack(item: any): SimpleTrack {
     cover: coverFrom(item.album?.images),
     thumb: item.album?.images?.at(-1)?.url ?? null,
     durationMs: item.duration_ms ?? 0,
+    albumId: item.album?.id ?? null,
   };
 }
 
-export async function searchTracks(query: string): Promise<SimpleTrack[]> {
-  if (!query.trim()) return [];
-  const res = await req(`/search?type=track&limit=20&q=${encodeURIComponent(query)}`);
+/** An album, playlist or artist: something to play as a whole. */
+export interface SimpleContext {
+  uri: string;
+  name: string;
+  /** Who made it, or what it is ("Artiste"). */
+  detail: string;
+  thumb: string | null;
+}
+
+export interface SearchResults {
+  tracks: SimpleTrack[];
+  albums: SimpleContext[];
+  playlists: SimpleContext[];
+  artists: SimpleContext[];
+}
+
+const thumbOf = (images: { url: string }[] | undefined) => images?.at(-1)?.url ?? null;
+
+export async function search(query: string): Promise<SearchResults> {
+  const empty = { tracks: [], albums: [], playlists: [], artists: [] };
+  if (!query.trim()) return empty;
+  const res = await req(
+    `/search?type=track,album,playlist,artist&limit=10&q=${encodeURIComponent(query)}`
+  );
   if (!res.ok) throw new Error(`Search failed: ${res.status}`);
   const json = await res.json();
-  return (json.tracks?.items ?? []).map(toSimpleTrack);
+  // Spotify leaves null holes in these lists (removed or hidden items).
+  const items = (key: string) => (json[key]?.items ?? []).filter(Boolean);
+  return {
+    tracks: items("tracks").map(toSimpleTrack),
+    albums: items("albums").map((a: any) => ({
+      uri: a.uri,
+      name: a.name,
+      detail: (a.artists ?? []).map((x: any) => x.name).join(", "),
+      thumb: thumbOf(a.images),
+    })),
+    playlists: items("playlists").map((p: any) => ({
+      uri: p.uri,
+      name: p.name,
+      detail: p.owner?.display_name ?? "Playlist",
+      thumb: thumbOf(p.images),
+    })),
+    artists: items("artists").map((a: any) => ({
+      uri: a.uri,
+      name: a.name,
+      detail: "Artiste",
+      thumb: thumbOf(a.images),
+    })),
+  };
+}
+
+/** GET /me/player/recently-played. Needs user-read-recently-played. */
+export async function getRecentlyPlayed(): Promise<SimpleTrack[]> {
+  const res = await req("/me/player/recently-played?limit=20");
+  if (!res.ok) throw new Error(`Recently played failed: ${res.status}`);
+  const json = await res.json();
+  // The same track played twice in a row is one entry here.
+  const seen = new Set<string>();
+  return (json.items ?? [])
+    .map((i: any) => i?.track)
+    .filter((t: any) => t?.uri && !seen.has(t.uri) && seen.add(t.uri))
+    .map(toSimpleTrack);
+}
+
+/** GET /me/tracks — the Liked Songs. Needs user-library-read. */
+export async function getLikedTracks(): Promise<SimpleTrack[]> {
+  const res = await req("/me/tracks?limit=30");
+  if (!res.ok) throw new Error(`Liked tracks failed: ${res.status}`);
+  const json = await res.json();
+  return (json.items ?? []).map((i: any) => i?.track).filter(Boolean).map(toSimpleTrack);
+}
+
+/** The name of an album, playlist or artist, from its URI. Null when Spotify won't say. */
+export async function getContextName(uri: string): Promise<string | null> {
+  const [, type, id] = uri.split(":");
+  const path =
+    type === "playlist"
+      ? `/playlists/${id}?fields=name`
+      : type === "album" || type === "artist"
+        ? `/${type}s/${id}`
+        : null;
+  if (!path) return null;
+  const res = await req(path);
+  if (!res.ok) return null;
+  return (await res.json())?.name ?? null;
+}
+
+/** The album's UPC, which names its animated cover. */
+export async function getAlbumUpc(albumId: string): Promise<string | null> {
+  const res = await req(`/albums/${albumId}`);
+  if (!res.ok) return null;
+  return (await res.json())?.external_ids?.upc ?? null;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  type: string;
+  isActive: boolean;
+  volume: number | null;
+}
+
+/** GET /me/player/devices — the Spotify Connect devices that can play. */
+export async function getDevices(): Promise<Device[]> {
+  const res = await req("/me/player/devices");
+  if (!res.ok) throw new Error(`Devices failed: ${res.status}`);
+  const json = await res.json();
+  return (json.devices ?? [])
+    .filter((d: any) => d?.id && !d.is_restricted)
+    .map((d: any) => ({
+      id: d.id,
+      name: d.name,
+      type: d.type,
+      isActive: !!d.is_active,
+      volume: d.supports_volume === false ? null : (d.volume_percent ?? null),
+    }));
+}
+
+export async function setVolume(percent: number, deviceId?: string | null): Promise<void> {
+  await command(
+    `/me/player/volume?volume_percent=${Math.round(percent)}${onDevice(deviceId, "&")}`
+  );
+}
+
+/** Play an album, playlist or artist from its start. */
+export async function playContext(uri: string, deviceId?: string | null): Promise<void> {
+  await command(`/me/player/play${onDevice(deviceId, "?")}`, {
+    method: "PUT",
+    body: JSON.stringify({ context_uri: uri }),
+  });
+}
+
+/** GET /me — the account's display name, for Settings. */
+export async function getProfile(): Promise<{ name: string; premium: boolean } | null> {
+  const res = await req("/me");
+  if (!res.ok) return null;
+  const json = await res.json();
+  return { name: json.display_name || json.id, premium: json.product === "premium" };
 }
 
 export type RepeatMode = "off" | "context" | "track";
@@ -66,8 +201,11 @@ export interface PlaybackSnapshot {
   track: SimpleTrack | null;
   deviceName: string | null;
   deviceId: string | null;
+  volume: number | null;
   shuffle: boolean;
   repeat: RepeatMode;
+  /** What the queue plays from: an album, a playlist, an artist… */
+  contextUri: string | null;
 }
 
 /** GET /me/player — the source of truth for Spotify Connect mirror mode. */
@@ -83,8 +221,10 @@ export async function getPlaybackState(): Promise<PlaybackSnapshot | null> {
     track: toSimpleTrack(json.item),
     deviceName: json.device?.name ?? null,
     deviceId: json.device?.id ?? null,
+    volume: json.device?.supports_volume === false ? null : (json.device?.volume_percent ?? null),
     shuffle: !!json.shuffle_state,
     repeat: (json.repeat_state ?? "off") as RepeatMode,
+    contextUri: json.context?.uri ?? null,
   };
 }
 

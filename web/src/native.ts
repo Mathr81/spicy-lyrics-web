@@ -17,6 +17,14 @@ export interface NativeShell {
   subscribe?(): void;
   /** Act on Spotify's session. False when there is none to act on. */
   transport?(action: "play" | "pause" | "next" | "prev" | "seek", positionMs: number): boolean;
+  /** Open the Spotify login in the browser; the code comes back as a page load. */
+  openAuth?(url: string): void;
+  /** Show over the lock screen while something plays. */
+  setLockScreen?(on: boolean): void;
+  /** Float over the next app when leaving while something plays. */
+  setAutoFloat?(on: boolean): void;
+  /** The installed app's build number. */
+  version?(): number;
 }
 
 export const shell = (window as any).SpicyNative as NativeShell | undefined;

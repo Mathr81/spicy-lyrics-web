@@ -2,6 +2,7 @@ import { defineConfig, normalizePath, type Plugin } from "vite";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
+import { execSync } from "node:child_process";
 
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const R = (p: string) => path.resolve(dir, p);
@@ -110,8 +111,19 @@ function amllHoverOptOut(): Plugin {
   };
 }
 
+/** Shown in Settings, to tell which version a bug report is about. */
+function buildLabel(): string {
+  try {
+    const sha = execSync("git rev-parse --short HEAD", { cwd: dir }).toString().trim();
+    return `${sha} · ${new Date().toISOString().slice(0, 10)}`;
+  } catch {
+    return "dev";
+  }
+}
+
 export default defineConfig({
   root: R("web"),
+  define: { __BUILD__: JSON.stringify(buildLabel()) },
   base: "./",
   plugins: [
     swapModules({

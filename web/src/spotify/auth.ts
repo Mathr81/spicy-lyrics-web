@@ -2,6 +2,7 @@
 // for a static site). The resulting access token is used both for the lyrics
 // API (Bearer) and for playback control.
 import { CLIENT_ID, REDIRECT_URI, SCOPES } from "../config.ts";
+import { shell } from "../native.ts";
 
 const TOKEN_KEY = "SL:web:spotifyToken";
 const VERIFIER_KEY = "SL:web:pkceVerifier";
@@ -10,7 +11,14 @@ interface StoredToken {
   accessToken: string;
   refreshToken: string | null;
   expiresAt: number; // epoch ms
+  /** What the user granted, space-separated. Missing on tokens stored before it was kept. */
+  scope?: string;
 }
+
+// The login runs in the browser for the Android app (see login): this `state`
+// tells the page that lands there to send the code back to the app.
+const APP_STATE = "app";
+const ANDROID_PACKAGE = "io.github.mathr81.spicylyrics";
 
 const AUTH_ENDPOINT = "https://accounts.spotify.com/authorize";
 const TOKEN_ENDPOINT = "https://accounts.spotify.com/api/token";
@@ -49,8 +57,23 @@ export function isLoggedIn(): boolean {
   return readStored() !== null;
 }
 
-export function logout(): void {
+const logoutListeners = new Set<(byUser: boolean) => void>();
+
+/** Called whenever the session ends, asked for or not (a revoked refresh token). */
+/** `byUser`: from Settings, rather than a session Spotify ended. */
+export function onLogout(cb: (byUser: boolean) => void): void {
+  logoutListeners.add(cb);
+}
+
+export function logout(byUser = false): void {
+  if (!readStored()) return;
   localStorage.removeItem(TOKEN_KEY);
+  logoutListeners.forEach((cb) => cb(byUser));
+}
+
+/** Whether the session was granted `scope`. Unknown (an older token) counts as no. */
+export function hasScope(scope: string): boolean {
+  return readStored()?.scope?.split(" ").includes(scope) ?? false;
 }
 
 /** Kick off the login redirect. */
@@ -67,7 +90,28 @@ export async function login(): Promise<void> {
     code_challenge_method: "S256",
     code_challenge: challenge,
   });
+  // In the Android app the login opens in the browser: Google and Apple refuse
+  // to sign in inside an app's WebView, and the browser may already know the
+  // user. The code comes back to the app through returnToApp below.
+  if (shell?.openAuth) {
+    params.set("state", APP_STATE);
+    shell.openAuth(`${AUTH_ENDPOINT}?${params.toString()}`);
+    return;
+  }
   window.location.href = `${AUTH_ENDPOINT}?${params.toString()}`;
+}
+
+/**
+ * In the browser, after a login the Android app started: hand the code to the
+ * app, which holds the PKCE verifier. Returns the link that does it (the page
+ * shows it as a button, a browser may refuse to follow it unprompted), or null
+ * when this page load is not that.
+ */
+export function returnToApp(): string | null {
+  const url = new URL(window.location.href);
+  if (shell || url.searchParams.get("state") !== APP_STATE) return null;
+  if (!url.searchParams.has("code") && !url.searchParams.has("error")) return null;
+  return `intent://auth${url.search}#Intent;scheme=spicylyrics;package=${ANDROID_PACKAGE};end`;
 }
 
 /**
@@ -80,14 +124,18 @@ export async function handleRedirectCallback(): Promise<boolean> {
   const error = url.searchParams.get("error");
   if (error) {
     cleanUrl(url);
-    throw new Error(`Spotify authorization failed: ${error}`);
+    throw new Error(
+      error === "access_denied"
+        ? "Connexion annulée."
+        : `Spotify a refusé la connexion (${error}). Réessaie.`
+    );
   }
   if (!code) return false;
 
   const verifier = localStorage.getItem(VERIFIER_KEY);
   if (!verifier) {
     cleanUrl(url);
-    throw new Error("Missing PKCE verifier (login state lost). Please try again.");
+    throw new Error("La connexion a été interrompue. Réessaie depuis le bouton de connexion.");
   }
 
   const body = new URLSearchParams({
@@ -105,7 +153,8 @@ export async function handleRedirectCallback(): Promise<boolean> {
   });
   if (!res.ok) {
     cleanUrl(url);
-    throw new Error(`Token exchange failed: ${res.status} ${await res.text()}`);
+    console.error("[SpicyLyrics] token exchange failed", res.status, await res.text());
+    throw new Error("Spotify n'a pas validé la connexion. Réessaie.");
   }
   const json = await res.json();
   storeTokenResponse(json);
@@ -127,6 +176,7 @@ function storeTokenResponse(json: any): void {
     accessToken: json.access_token,
     refreshToken: json.refresh_token ?? prev?.refreshToken ?? null,
     expiresAt: Date.now() + (json.expires_in ?? 3600) * 1000,
+    scope: json.scope ?? prev?.scope,
   });
 }
 
@@ -142,7 +192,10 @@ async function refresh(refreshToken: string): Promise<StoredToken | null> {
     body,
   });
   if (!res.ok) {
-    logout();
+    // Only a refused refresh token ends the session: a 5xx or a rate limit from
+    // Spotify is passing, and the next request tries again.
+    const json = await res.json().catch(() => null);
+    if (json?.error === "invalid_grant" || json?.error === "invalid_client") logout();
     return null;
   }
   storeTokenResponse(await res.json());

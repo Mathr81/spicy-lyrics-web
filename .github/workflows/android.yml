@@ -26,6 +26,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # the release notes list the app's commits since the last release
 
       - uses: actions/setup-java@v4
         with:
@@ -52,12 +54,17 @@ jobs:
           cp build/outputs/apk/release/*.apk "$RUNNER_TEMP/spicy-lyrics.apk"
 
       # A pull request only proves it builds; main publishes.
+      # The notes are what the app's update dialog shows: the commits to the app
+      # itself since the previous release (the page updates on its own).
       - name: Publish release
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          prev=$(git tag --list 'android-v*' --sort=-v:refname | head -n 1)
+          notes=$(git log --no-merges --format='• %s' ${prev:+"$prev"..}HEAD -- android | head -n 15)
+          [ -n "$notes" ] || notes="Corrections et améliorations."
           gh release create "android-v${{ github.run_number }}" "$RUNNER_TEMP/spicy-lyrics.apk" \
             --target "${{ github.sha }}" \
             --title "Android v${{ github.run_number }}" \
-            --notes "Spicy Lyrics for Android, build ${{ github.run_number }}. The installed app picks this up by itself."
+            --notes "$notes"

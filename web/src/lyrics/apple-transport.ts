@@ -22,7 +22,7 @@ export function mountAppleTransport(): void {
   bar = document.createElement("div");
   bar.className = "sl-apple-transport";
   bar.innerHTML = `
-    <div class="sl-apple-scrub" role="slider" aria-label="Position">
+    <div class="sl-apple-scrub" role="slider" tabindex="0" aria-label="Position" aria-valuemin="0">
       <div class="sl-apple-track"><div class="sl-apple-fill"></div></div>
     </div>
     <div class="sl-apple-times"><span></span><span></span></div>
@@ -74,6 +74,21 @@ export function mountAppleTransport(): void {
     void seekTo(at(e) * SpotifyPlayer.GetDuration());
   });
   scrub.addEventListener("pointercancel", stop);
+  scrub.addEventListener("keydown", (e) => {
+    const duration = SpotifyPlayer.GetDuration();
+    const pos = SpotifyPlayer.GetPosition();
+    const to: Record<string, number> = {
+      ArrowLeft: pos - 5000,
+      ArrowRight: pos + 5000,
+      PageDown: pos - 30_000,
+      PageUp: pos + 30_000,
+      Home: 0,
+      End: duration - 1000,
+    };
+    if (!(e.key in to) || duration <= 0) return;
+    e.preventDefault();
+    void seekTo(Math.max(0, Math.min(duration, to[e.key])));
+  });
 
   let wasPlaying: boolean | null = null;
   setInterval(() => {
@@ -87,6 +102,10 @@ export function mountAppleTransport(): void {
     }
     if (seeking) return;
     const duration = SpotifyPlayer.GetDuration();
-    show(duration > 0 ? Math.min(1, SpotifyPlayer.GetPosition() / duration) : 0);
+    const position = SpotifyPlayer.GetPosition();
+    show(duration > 0 ? Math.min(1, position / duration) : 0);
+    scrub.setAttribute("aria-valuemax", String(Math.round(duration / 1000)));
+    scrub.setAttribute("aria-valuenow", String(Math.round(position / 1000)));
+    scrub.setAttribute("aria-valuetext", `${fmt(position)} sur ${fmt(duration)}`);
   }, 250);
 }

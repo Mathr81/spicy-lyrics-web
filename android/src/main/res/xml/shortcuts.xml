@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A long press on the app icon. Each opens a panel of the page through
+     MainActivity.handleIntent (spicylyrics://open?panel=…). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="music"
+        android:enabled="true"
+        android:icon="@drawable/shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_music"
+        android:shortcutLongLabel="@string/shortcut_music_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="spicylyrics://open?panel=music"
+            android:targetPackage="io.github.mathr81.spicylyrics"
+            android:targetClass="io.github.mathr81.spicylyrics.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="sync"
+        android:enabled="true"
+        android:icon="@drawable/shortcut_sync"
+        android:shortcutShortLabel="@string/shortcut_sync"
+        android:shortcutLongLabel="@string/shortcut_sync_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="spicylyrics://open?panel=sync"
+            android:targetPackage="io.github.mathr81.spicylyrics"
+            android:targetClass="io.github.mathr81.spicylyrics.MainActivity" />
+    </shortcut>
+</shortcuts>

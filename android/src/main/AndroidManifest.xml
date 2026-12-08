@@ -13,17 +13,36 @@
         android:theme="@style/App">
         <!-- configChanges: neither a rotation nor shrinking to picture-in-picture
              may rebuild the activity, which would reload the page mid-song.
-             singleTop: install results arrive in onNewIntent. -->
+             singleTask: one page, whatever reaches the app (the login coming
+             back from the browser, a shared link, a shortcut, an install
+             result) arrives at it in onNewIntent rather than starting another. -->
         <activity
             android:name=".MainActivity"
             android:supportsPictureInPicture="true"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
             android:exported="true"
-            android:launchMode="singleTop">
+            android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+            <!-- spicylyrics://auth?code=… — the Spotify login, back from the
+                 browser (web/src/spotify/auth.ts returnToApp);
+                 spicylyrics://open?panel=… — the launcher shortcuts. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="spicylyrics" android:host="auth" />
+                <data android:scheme="spicylyrics" android:host="open" />
+            </intent-filter>
+            <!-- "Share" from Spotify: a track's link plays it here. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- See MediaLink.java: the permission Android asks of whoever reads
