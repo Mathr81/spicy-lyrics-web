@@ -177,3 +177,19 @@ export default async function ApplyDynamicBackground(
 export async function GetStaticBackground(): Promise<string | undefined> {
   return undefined;
 }
+
+/** The standalone only has the animated cover warp. */
+export function getBackgroundStyle(): "dynamic" {
+  return "dynamic";
+}
+
+/** Same lookup the speed driver uses, for the upstream modules that ask for it. */
+export async function getAudioAnalysisForTrack(uri: string): Promise<AudioAnalysisData | null> {
+  const trackId = uri.split(":")[2];
+  return trackId ? ((await getRhythm(trackId))?.data ?? null) : null;
+}
+
+/** Debug view upstream exposes; the standalone has no music-driven clock. */
+export function getBackgroundMotionState() {
+  return { driving: false, instances: KawarpMap.size };
+}

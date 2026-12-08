@@ -1,3 +1,4 @@
+import type { ReadableAtom } from "nanostores";
 import type React from "react";
 
 /**
@@ -23,8 +24,10 @@ export interface SettingDef {
    */
   useNote?: () => string | false;
   Control?: React.FC<{ disabled: boolean; label: string }>;
+  /** A small control at the right of the label, for stacked rows (e.g. what the slider below edits). */
+  Aside?: React.FC<{ disabled: boolean }>;
   /** Renders the whole row instead of `Control` (experiments bring their own badge). */
-  render?: (label: React.ReactNode) => React.ReactNode;
+  render?: (label: React.ReactNode, searching: boolean) => React.ReactNode;
 }
 
 export interface GroupDef {
@@ -38,8 +41,11 @@ export type SectionId =
   | "playback"
   | "interface"
   | "appearance"
+  | "winter"
   | "experiments"
   | "advanced"
+  | "reviewer"
+  | "bug"
   | "about";
 
 export interface SectionDef {
@@ -50,6 +56,7 @@ export interface SectionDef {
   secondary?: boolean;
   /** Short line under the pane title. */
   intro?: string;
+  $shown?: ReadableAtom<boolean>;
   /** Called on every render, so dynamic lists (experiments) stay current. */
   groups?: () => GroupDef[];
   /** Shown when `groups` comes back empty. */

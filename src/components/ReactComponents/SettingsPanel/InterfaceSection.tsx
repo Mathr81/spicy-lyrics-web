@@ -3,17 +3,39 @@ import {
   $disableNpvLyrics,
   $hideNpvLyricsWhenUnavailable,
   $lockedMediaBox,
+  $motionArtwork,
+  $motionArtworkBackground,
+  $motionArtworkOnStage,
+  $motionArtworkPriority,
   $popupLyricsAllowed,
+  $releaseYearPosition,
   $removeSpotifyLyricsButton,
   $showNoLyricsNotice,
+  $showQueueWhenNoLyrics,
   $showVolumeSlider,
   $timelineOutsideMediaContent,
   $viewControlsPosition,
+  type MotionArtworkPriority,
+  type ReleaseYearPosition,
 } from "../../../utils/stores.ts";
+import { $experiment, getExperiment } from "../../../utils/experiments.ts";
 import { $isGlobalNav } from "../../../utils/uiState.ts";
-import { Select, Toggle } from "./components.tsx";
+import { Segmented, Select, Toggle } from "./components.tsx";
 import { InterfaceIcon } from "./icons.tsx";
 import type { GroupDef, SectionDef } from "./model.ts";
+
+function useMotionRowDisabled(): string | false {
+  return useStore($motionArtwork) ? false : "Turn on Motion Artwork to change this.";
+}
+
+// The two stage rows only mean something with motion artwork on and the Canvas Stage running.
+function useStageRowDisabled(): string | false {
+  const motion = useStore($motionArtwork);
+  const stage = useStore($experiment("canvasImmersive"));
+  if (!motion) return "Turn on Motion Artwork to change this.";
+  if (!stage) return `Only applies with ${getExperiment("canvasImmersive").label} on, in Experiments.`;
+  return false;
+}
 
 // Built once: the Control components must keep their identity across renders.
 const groups: GroupDef[] = [
@@ -52,6 +74,21 @@ const groups: GroupDef[] = [
         ),
       },
       {
+        id: "releaseYearPosition",
+        label: "Release Year",
+        description: "Show the song's release year in the NowBar, before or after the artists.",
+        keywords: "year date album nowbar artists",
+        Control: ({ label }) => (
+          <Select
+            label={label}
+            value={useStore($releaseYearPosition)}
+            options={["off", "left", "right"]}
+            labels={["Off", "Left", "Right"]}
+            onChange={(v) => $releaseYearPosition.set(v as ReleaseYearPosition)}
+          />
+        ),
+      },
+      {
         id: "lockedMediaBox",
         label: "Lock Media Box in Compact Mode",
         description: "Keep the media box from resizing while Forced Compact Mode is on.",
@@ -79,6 +116,20 @@ const groups: GroupDef[] = [
         ),
       },
       {
+        id: "showQueueWhenNoLyrics",
+        label: "Show Queue When a Song Has No Lyrics",
+        description:
+          "In Fullscreen and Cinema View, open the queue in place of the lyrics. It closes again on the next song with lyrics.",
+        keywords: "queue up next unavailable missing auto open automatically",
+        Control: ({ label }) => (
+          <Toggle
+            label={label}
+            checked={useStore($showQueueWhenNoLyrics)}
+            onChange={(v) => $showQueueWhenNoLyrics.set(v)}
+          />
+        ),
+      },
+      {
         id: "showVolumeSlider",
         label: "Volume Slider",
         description:
@@ -88,6 +139,72 @@ const groups: GroupDef[] = [
             label={label}
             checked={useStore($showVolumeSlider)}
             onChange={(v) => $showVolumeSlider.set(v)}
+          />
+        ),
+      },
+    ],
+  },
+  {
+    title: "Album Artwork",
+    settings: [
+      {
+        id: "motionArtwork",
+        label: "Motion Artwork",
+        description: "Play the album's animated cover over the still one in the NowBar, for albums that have one.",
+        keywords: "animated cover art album video moving artwork",
+        Control: ({ label }) => (
+          <Toggle label={label} checked={useStore($motionArtwork)} onChange={(v) => $motionArtwork.set(v)} />
+        ),
+      },
+      {
+        id: "motionArtworkBackground",
+        label: "Motion Artwork Background",
+        description:
+          "While the motion artwork plays on the cover, draw the background from it. Off keeps the still cover in the background.",
+        keywords: "animated cover dynamic background video moving artwork",
+        useDisabled: useMotionRowDisabled,
+        Control: ({ disabled, label }) => (
+          <Toggle
+            label={label}
+            checked={useStore($motionArtworkBackground)}
+            onChange={(v) => $motionArtworkBackground.set(v)}
+            disabled={disabled}
+          />
+        ),
+      },
+      {
+        id: "motionArtworkPriority",
+        label: "Motion Artwork or Canvas",
+        description:
+          "Which one plays when a song has both. Motion Artwork plays on the cover, or on the stage if it's allowed there below.",
+        keywords: "animated cover spotify canvas stage video priority prefer both",
+        useDisabled: useStageRowDisabled,
+        Control: ({ disabled, label }) => (
+          <Segmented<MotionArtworkPriority>
+            label={label}
+            value={useStore($motionArtworkPriority)}
+            options={[
+              { value: "motion", label: "Motion" },
+              { value: "canvas", label: "Canvas" },
+            ]}
+            onChange={(v) => $motionArtworkPriority.set(v)}
+            disabled={disabled}
+          />
+        ),
+      },
+      {
+        id: "motionArtworkOnStage",
+        label: "Motion Artwork on Canvas Stage",
+        description:
+          "Let motion artwork fill the Canvas Stage, cropped to fit since it's square. Off keeps it on the cover in the NowBar.",
+        keywords: "animated cover spotify canvas stage video fullscreen side",
+        useDisabled: useStageRowDisabled,
+        Control: ({ disabled, label }) => (
+          <Toggle
+            label={label}
+            checked={useStore($motionArtworkOnStage)}
+            onChange={(v) => $motionArtworkOnStage.set(v)}
+            disabled={disabled}
           />
         ),
       },

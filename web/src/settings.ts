@@ -3,7 +3,7 @@
 // that are meaningful in the browser build, wired to the same reused nanostores
 // so they persist and drive the engine identically.
 import {
-  $simpleLyricsMode,
+  $rendererVisualStyle,
   $minimalLyricsMode,
   $skipSpicyFont,
   $playbackOffset,
@@ -57,7 +57,8 @@ function defaultSmoothScrollingOn(): void {
  * it, so both go back to off.
  */
 function retireRemovedModes(): void {
-  if ($simpleLyricsMode.get()) $simpleLyricsMode.set(false);
+  // Simple mode now migrates to the Bloom renderer, which this page doesn't lay out.
+  if ($rendererVisualStyle.get() !== "spring") $rendererVisualStyle.set("spring");
   if ($minimalLyricsMode.get()) $minimalLyricsMode.set(false);
 }
 

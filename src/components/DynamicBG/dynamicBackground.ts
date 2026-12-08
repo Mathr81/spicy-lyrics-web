@@ -15,6 +15,7 @@ import { BackgroundAnimationController, type AudioAnalysisData } from "./Backgro
 import { getDynamicAudioAnalysis } from "../../utils/audioAnalysis.ts";
 import Logger from "../../utils/Logger.ts";
 import { onAnimationFrame } from "../../utils/AnimationFrameLoop.ts";
+import { MotionClock, TrackMotion } from "./BackgroundMotion.ts";
 
 const dynamicBgLogger = new Logger("Dynamic Background");
 
@@ -34,6 +35,7 @@ export const KawarpOptionsStatic: KawarpOptions = {
 }
 
 const PAUSED_SPEED = 0.1;
+let calm = false;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
 export const KawarpMap = new Map<HTMLElement | string, Kawarp>();
@@ -91,12 +93,120 @@ export function SetKawarpSuspended(key: HTMLElement | string, suspended: boolean
   else playKawarp(kawarp);
 }
 
-onAnimationFrame(() => {
+// ─── Music-driven clock ──────────────────────────────────────────────────────
+//
+// With `musicReactiveBackground` on, the time each instance renders at comes from
+// BackgroundMotion's clock, stepped here on every frame from the playback position,
+// instead of from Kawarp's own speed-eased clock. Off, Kawarp keeps its own clock and
+// the 10 Hz speed controller below drives it, as before.
+
+const motionClock = new MotionClock();
+/** The analysis model of the track it belongs to; `model` is null when the track has none. */
+let motionTrack: { uri: string; model: TrackMotion | null } | null = null;
+let lastMotionFrame: number | null = null;
+let motionDriving = false;
+
+/** Kawarp's private clock fields; plain fields, read only to hand the clock over without a jump. */
+type KawarpClock = { accumulatedTime: number; lastFrameTime: number };
+
+function handOverClock(toMotion: boolean) {
+  motionDriving = toMotion;
+  lastMotionFrame = null;
+  if (toMotion) {
+    // Pick up where the field is now, so taking over doesn't jump it.
+    const first = KawarpMap.values().next().value as unknown as KawarpClock | undefined;
+    if (first) motionClock.seed(first.accumulatedTime);
+    return;
+  }
+  KawarpMap.forEach((kawarp) => {
+    const clock = kawarp as unknown as KawarpClock;
+    clock.accumulatedTime = motionClock.time;
+    clock.lastFrameTime = performance.now();
+    kawarp.scale = KawarpOptionsStatic.scale ?? 1;
+  });
+}
+
+/** Read-only view of the music-driven clock, for `SpicyLyrics.testing.backgroundMotion()`. */
+export function getBackgroundMotionState() {
+  const { time, rate, scale, energy, play, follow, calm: calmed } = motionClock;
+  return {
+    driving: motionDriving,
+    calm,
+    calmed,
+    track: motionTrack ? { uri: motionTrack.uri, analyzed: motionTrack.model !== null } : null,
+    time,
+    rate,
+    scale,
+    energy,
+    play,
+    follow,
+    instances: [...KawarpMap].map(([key, kawarp]) => ({
+      key: typeof key === "string" ? key : key.id || key.className,
+      rendering: runningKawarps.has(kawarp) && !suspendedKawarpKeys.has(key),
+      inPopup: kawarpCanvases.get(kawarp)?.ownerDocument !== document,
+      blurPasses: kawarp.blurPasses,
+      followsVideo: !!(kawarp as unknown as { video?: unknown }).video,
+      scale: kawarp.scale,
+      time: (kawarp as unknown as KawarpClock).accumulatedTime,
+    })),
+  };
+}
+
+function setMotionTrack(uri: string, data: AudioAnalysisData | null) {
+  if (motionTrack?.uri === uri && (motionTrack.model !== null || !data)) return;
+  motionTrack = { uri, model: data ? new TrackMotion(data) : null };
+}
+
+onAnimationFrame((timestamp) => {
   if (KawarpMap.size === 0) return;
+  let rendering = false;
   KawarpMap.forEach((kawarp, key) => {
-    if (runningKawarps.has(kawarp) && !suspendedKawarpKeys.has(key)) kawarp.renderFrame();
+    if (runningKawarps.has(kawarp) && !suspendedKawarpKeys.has(key)) rendering = true;
+  });
+  if (!rendering) return;
+
+  const reactive = isExperimentEnabled("musicReactiveBackground");
+  if (reactive !== motionDriving) handOverClock(reactive);
+  if (reactive) {
+    const uri = SpotifyPlayer.GetUri();
+    motionClock.step({
+      dt: lastMotionFrame === null ? 0 : (timestamp - lastMotionFrame) / 1000,
+      position: SpotifyPlayer.GetPosition() / 1000,
+      playing: SpotifyPlayer.IsPlaying,
+      reducedMotion: reducedMotion.matches,
+      calm,
+      track: motionTrack && motionTrack.uri === uri ? motionTrack.model : null,
+    });
+    lastMotionFrame = timestamp;
+  }
+
+  KawarpMap.forEach((kawarp, key) => {
+    if (!runningKawarps.has(kawarp) || suspendedKawarpKeys.has(key)) return;
+    // A no-op unless the pass count changes (the page moving into or out of the popup).
+    kawarp.blurPasses = blurPassesFor(kawarp, key, reactive);
+    if (!reactive) {
+      kawarp.renderFrame();
+      return;
+    }
+    if (kawarp.scale !== motionClock.scale) kawarp.scale = motionClock.scale;
+    kawarp.renderFrame(motionClock.time);
   });
 });
+
+/**
+ * Blur passes for the page background in the main window (the lyrics page, Cinema View
+ * and fullscreen) while the music drives it: lighter than the default, so the cover's
+ * shapes stay readable enough to see them flow. The popup and the NPV, which are small,
+ * keep the full blur.
+ */
+const PAGE_BLUR_PASSES = 7;
+
+function blurPassesFor(kawarp: Kawarp, key: HTMLElement | string, reactive: boolean): number {
+  const full = KawarpOptionsStatic.blurPasses ?? 8;
+  if (!reactive || key !== PAGE_BACKGROUND_KEY) return full;
+  // The popup shows the same page, moved into the Document PiP window.
+  return kawarpCanvases.get(kawarp)?.ownerDocument === document ? PAGE_BLUR_PASSES : full;
+}
 
 // ─── Layers ──────────────────────────────────────────────────────────────────
 //
@@ -112,6 +222,8 @@ const layerSettleMs = () => (isRefined() ? 1500 : 1000);
 
 /** Kawarp instances by their canvas, so a retired canvas disposes its own. */
 const canvasKawarps = new WeakMap<Element, Kawarp>();
+/** And the other way round, to tell which window an instance is drawing in. */
+const kawarpCanvases = new WeakMap<Kawarp, HTMLCanvasElement>();
 
 /** The host's current layer of one kind, ignoring layers on their way out. */
 function liveLayer(host: HTMLElement, kind: string): HTMLElement | null {
@@ -283,11 +395,50 @@ async function rasterizeLocalCover(coverUrl: string): Promise<Blob | null> {
   }
 }
 
+/** The DJ's voiceover art lives here, served without CORS, so it can't be fetched or sampled. */
+const DJ_COVER_HOST = "https://lexicon-assets.spotifycdn.com/";
+
+/**
+ * Paint the DJ art's colors for Kawarp to warp, in place of the art itself. The DJ
+ * context lists them as `#AARRGGBB`; the fallbacks are what it sent on 2026-11-27.
+ */
+async function rasterizeDJCover(): Promise<Blob | null> {
+  const meta = Spicetify?.Player?.data?.context?.metadata ?? {};
+  const color = (key: string, fallback: string) => {
+    const value = meta[`narration.${key}.color`];
+    return /^#[0-9a-f]{8}$/i.test(value ?? "") ? `#${value.slice(3)}` : fallback;
+  };
+  const size = 300;
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.fillStyle = color("background", "#0A59B8");
+  ctx.fillRect(0, 0, size, size);
+  const blobs: [string, string, number, number][] = [
+    ["jellyfish.top", "#19E68C", 0.3, 0.3],
+    ["jellyfish.mid", "#1ED7BC", 0.7, 0.45],
+    ["jellyfish.bottom", "#1E95D7", 0.4, 0.75],
+  ];
+  for (const [key, fallback, x, y] of blobs) {
+    const gradient = ctx.createRadialGradient(x * size, y * size, 0, x * size, y * size, size * 0.4);
+    gradient.addColorStop(0, color(key, fallback));
+    gradient.addColorStop(1, "transparent");
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, size, size);
+  }
+  return new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+}
+
 /**
  * Resolve a cover into something Kawarp can load. Remote covers pass through as a
  * URL; local-file covers are rasterized to a Blob (see {@link rasterizeLocalCover}).
  */
 async function resolveKawarpSource(track: TrackSnapshot): Promise<KawarpSource | null> {
+  if (track.coverUri.startsWith(DJ_COVER_HOST)) {
+    const blob = await rasterizeDJCover();
+    return blob ? { kind: "blob", value: blob } : null;
+  }
   if (!track.isLocalCover) {
     return { kind: "url", value: toImageUrl(track.coverUri) };
   }
@@ -478,7 +629,10 @@ async function applyKawarpBackground(host: HTMLElement, key: string, track: Trac
   appliedSpeeds.set(kawarp, currentSpeed);
   KawarpMap.set(key, kawarp);
   canvasKawarps.set(canvas, kawarp);
+  kawarpCanvases.set(kawarp, canvas);
   host.appendChild(canvas);
+  // Set before the first image, so it isn't blurred twice.
+  kawarp.blurPasses = blurPassesFor(kawarp, key, isExperimentEnabled("musicReactiveBackground"));
 
   try {
     await loadCoverProgressively(kawarp, source, track.previewUrl, track.isStale, () =>
@@ -727,8 +881,8 @@ function applyAnimationSpeed(kawarp: Kawarp) {
 }
 
 function setAnimationSpeed(speed: number) {
-  // Reduced motion keeps the full-page background at its slow paused drift.
-  currentSpeed = reducedMotion.matches ? Math.min(speed, PAUSED_SPEED) : speed;
+  // Reduced motion and a calm keep the full-page background at its slow paused drift.
+  currentSpeed = reducedMotion.matches || calm ? Math.min(speed, PAUSED_SPEED) : speed;
   // A suspended instance isn't drawn; SetKawarpSuspended brings it up to speed when it resumes.
   KawarpMap.forEach((kawarp, key) => {
     if (!suspendedKawarpKeys.has(key)) applyAnimationSpeed(kawarp);
@@ -748,7 +902,7 @@ const pruneAudioAnalysisCache = (activeTrackUri: string) => {
   }
 };
 
-const getAudioAnalysisForTrack = async (uri: string): Promise<AudioAnalysisData | null> => {
+export const getAudioAnalysisForTrack = async (uri: string): Promise<AudioAnalysisData | null> => {
   if (audioAnalysisCache.has(uri)) {
     return audioAnalysisCache.get(uri)!;
   }
@@ -787,25 +941,39 @@ Global.Event.listen("playback:playpause", (e: { data?: { isPaused?: boolean } })
 
 reducedMotion.addEventListener("change", () => setAnimationSpeed(SpotifyPlayer.IsPlaying ? 1 : PAUSED_SPEED));
 
+// Something is about to block the main thread for a moment (a third-party frame loading
+// in Spotify's own renderer). A slow drift hides the dropped frames; full motion shows them.
+Global.Event.listen("background:calm", (on: boolean) => {
+  calm = on;
+  setAnimationSpeed(SpotifyPlayer.IsPlaying ? 1 : PAUSED_SPEED);
+});
+
 Global.Event.listen("playback:progress", async () => {
   // Speed only matters to live backgrounds; a new one picks it up on the next tick.
   if (KawarpMap.size === 0) return;
   const songUri = SpotifyPlayer.GetUri();
   // Local tracks have no Spotify audio analysis.
   if (!songUri || songUri.startsWith("spotify:local:")) {
+    if (songUri) setMotionTrack(songUri, null);
     setAnimationSpeed(1);
     return;
   }
 
   latestPlaybackTrackUri = songUri;
   const audioAnalysisData = await getAudioAnalysisForTrack(songUri);
+
+  // Prevent stale async results from old tracks applying after rapid song switches.
+  if (SpotifyPlayer.GetUri() !== songUri || latestPlaybackTrackUri !== songUri) return;
+
+  // The music-driven clock reads the analysis itself, every frame.
+  if (isExperimentEnabled("musicReactiveBackground")) {
+    setMotionTrack(songUri, audioAnalysisData);
+    return;
+  }
   if (!audioAnalysisData) {
     setAnimationSpeed(1);
     return;
   }
-
-  // Prevent stale async results from old tracks applying after rapid song switches.
-  if (SpotifyPlayer.GetUri() !== songUri || latestPlaybackTrackUri !== songUri) return;
 
   pruneAudioAnalysisCache(songUri);
   setAnimationSpeed(animSpeedController.getSpeedMultiplier(SpotifyPlayer.GetPosition() / 1000, audioAnalysisData));

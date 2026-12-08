@@ -6,10 +6,16 @@ import "./css/default.scss";
 import "./css/Simplebar.css";
 import "./css/ContentBox.css";
 import "./css/DynamicBG/spicy-dynamic-bg.css";
+import "./css/DynamicBG/WinterSnow.css";
+import "./css/DynamicBG/WinterPage.css";
 import "./css/Lyrics/main.css";
 import "./css/Lyrics/Mixed.css";
+import "./css/Lyrics/ScrollToActive.css";
+import "./css/Lyrics/PinnedCredits.css";
+import "./css/Lyrics/LoadStats.css";
 import "./css/Loaders/LoaderContainer.css";
 import "./css/Loaders/LyricsSkeleton.css";
+import "./css/Loaders/ClientCheck.css";
 import "./css/font-pack/font-pack.css";
 
 import ApplyDynamicBackground, {
@@ -20,7 +26,10 @@ import ApplyDynamicBackground, {
 } from "./components/DynamicBG/dynamicBackground.ts";
 import { isExperimentEnabled } from "./utils/experiments.ts";
 import "./components/DynamicBG/CanvasImmersive.ts";
+import "./components/DynamicBG/AnimatedArtwork.ts";
 import "./components/DynamicBG/NpvCanvasBackground.ts";
+import "./components/DynamicBG/Seasonal/WinterSnow.ts";
+import "./components/DynamicBG/Seasonal/WinterPage.ts";
 import {
   $currentLyricsData,
   $showNpvDynamicBg,
@@ -37,6 +46,7 @@ import PageView, { GetPageRoot, PageContainer } from "./components/Pages/PageVie
 import LoadFonts, { ApplyFontPixel } from "./components/Styling/Fonts.ts";
 import { Icons } from "./components/Styling/Icons.ts";
 import Fullscreen, { EnterSpicyLyricsFullscreen, ExitFullscreenElement } from "./components/Utils/Fullscreen.ts";
+import "./components/Utils/NextUp.ts";
 import { UpdateNowBar } from "./components/Utils/NowBar.ts";
 import { IsPlaying } from "./utils/Addons.ts";
 import { requestPositionSync } from "./utils/Gets/GetProgress.ts";
@@ -56,6 +66,9 @@ import "./css/NoticeDialog.css";
 import "./css/polyfills/sonner-polyfill.css";
 import "./css/NPVLyrics.css";
 import "./css/PopupDock.css";
+import "./css/PortraitFullscreen.css";
+import "./css/PlayerBelowCover.css";
+import "./css/GroupedViewControls.css";
 import { showUpdatedDialog } from "./components/ReactComponents/UpdateDialog.tsx";
 import { IsPIP, OpenPopupLyrics, ClosePopupLyrics } from "./components/Utils/PopupLyrics.ts";
 import { GetNPVCardElement, GetNPVElement, GetNPVObserverRoot, initNPVLyrics } from "./components/Utils/NPVLyrics.ts";
@@ -64,6 +77,9 @@ import { runThemeMatcher } from "./utils/themeMatcher.ts";
 import { guardSpicetifyScrollingFix } from "./utils/scrollFixGuard.ts";
 import "./utils/settings.ts";
 import SLToaster from "./components/ReactComponents/SLToaster.tsx";
+import { RunLegalGate } from "./components/ReactComponents/Legal/LegalGate.tsx";
+import { ClientCheckNudge, IsClientCheckRecheck } from "./utils/ClientCheck/index.ts";
+import "./css/Legal.css";
 import { registerSettingsMenu } from "./utils/settings.ts";
 import { exposeToWindow } from "./utils/expose.ts";
 import Logger from "./utils/Logger.ts";
@@ -98,6 +114,18 @@ async function main() {
     return;
   }
 
+  // Mounted before the legal gate, which may need to explain a decline.
+  {
+    const div = document.createElement("div");
+    div.classList.add("sltoaster");
+    ReactDOM.createRoot(div).render(<SLToaster />);
+    document.body.appendChild(div);
+  }
+
+  // Nothing below may reach /bp/init or /query until the current Terms and
+  // Privacy Policy are approved.
+  if (!(await RunLegalGate())) return;
+
   Global.SetScope("fullscreen.open", false);
 
   Global.SetScope("fullscreen.onopen", (cb: any) => {
@@ -125,6 +153,11 @@ async function main() {
   window._spicy_lyrics_metadata = {};
 
   void initSession();
+  ClientCheckNudge();
+  Global.Event.listen("clientcheck:passed", () => {
+    const uri = SpotifyPlayer.GetUri();
+    if (uri && IsClientCheckRecheck(uri)) fetchLyrics(uri).then(ApplyLyrics);
+  });
   StartExperimentOverridesSync();
 
   LoadFonts();
@@ -138,96 +171,6 @@ async function main() {
             to {
                 background-position-x: 0;
             }
-        }
-
-        @keyframes Marquee_SongName {
-          0% {
-            transform: translateX(calc(0px + min(-100% + 86cqw, 0px) * 0));
-          }
-          10% {
-            transform: translateX(calc(0px + min(-100% + 86cqw, 0px) * 0));
-          }
-          90% {
-            transform: translateX(calc(0px + min(-100% + 86cqw, 0px) * 1));
-          }
-          100% {
-            transform: translateX(calc(0px + min(-100% + 86cqw, 0px) * 1));
-          }
-        }
-
-        @keyframes Marquee_SongName_SongMoreInfo {
-          0% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 0));
-          }
-          10% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 0));
-          }
-          90% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 1));
-          }
-          100% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 1));
-          }
-        }
-
-        @keyframes Marquee_Artists {
-          0% {
-            transform: translateX(calc(0px + min(-100% + 81cqw, 0px) * 0));
-          }
-          10% {
-            transform: translateX(calc(0px + min(-100% + 81cqw, 0px) * 0));
-          }
-          90% {
-            transform: translateX(calc(0px + min(-100% + 81cqw, 0px) * 1));
-          }
-          100% {
-            transform: translateX(calc(0px + min(-100% + 81cqw, 0px) * 1));
-          }
-        }
-
-        @keyframes Marquee_Artists_SongMoreInfo {
-          0% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 0));
-          }
-          10% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 0));
-          }
-          90% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 1));
-          }
-          100% {
-            transform: translateX(calc(0px + min(-100% + 98cqw, 0px) * 1));
-          }
-        }
-
-        @keyframes Marquee_SongName_Compact {
-          0% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 0));
-          }
-          10% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 0));
-          }
-          90% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 1));
-          }
-          100% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 1));
-          }
-        }
-
-        @keyframes Marquee_Artists_Compact {
-          0% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 0));
-          }
-          10% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 0));
-          }
-          90% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 1));
-          }
-          100% {
-            transform: translateX(calc(0px + min(-100% + 100cqw, 0px) * 1));
-          }
         }
 
         @keyframes SL_SkeletonSweep {
@@ -463,11 +406,12 @@ async function main() {
     button = ButtonList[0];
   }
 
-  // The page button is offered for tracks only. Applied on every song change,
-  // not just at startup, so switching to an episode hides it again.
+  // The page button is offered for tracks and the DJ (whose voiceovers aren't
+  // tracks). Applied on every song change, not just at startup, so switching to
+  // an episode hides it again.
   const syncLyricsButtonRegistration = () => {
     if (!button) return;
-    const isTrack = SpotifyPlayer.GetContentType() === "track";
+    const isTrack = SpotifyPlayer.GetContentType() === "track" || SpotifyPlayer.IsDJ();
     if (isTrack && !button.Registered) {
       button.Button.register();
       button.Registered = true;
@@ -486,25 +430,28 @@ async function main() {
     );
 
     // A fresh install has no previous version, and there is nothing to announce.
+    // Only a real step up is announced, and each version once: when two installs of
+    // different versions take turns loading, the version flips on every launch, and
+    // this used to greet the user with "Updated" each time. The announced version has
+    // a key of its own because an older copy rewrites the whole UI-state blob from
+    // the snapshot it loaded, which would drop it.
+    const LAST_ANNOUNCED_KEY = "SL:lastAnnouncedVersion";
     const fromVersion = $fromVersion.get();
     const toVersion = $spicyLyricsVersion.get();
-    if (fromVersion && toVersion && fromVersion !== toVersion) {
+    if (
+      fromVersion &&
+      toVersion &&
+      toVersion !== Spicetify.LocalStorage.get(LAST_ANNOUNCED_KEY) &&
+      Session.SpicyLyrics.IsBehind(
+        Session.SpicyLyrics.ParseVersion(fromVersion),
+        Session.SpicyLyrics.ParseVersion(toVersion)
+      )
+    ) {
+      Spicetify.LocalStorage.set(LAST_ANNOUNCED_KEY, toVersion);
       showUpdatedDialog(fromVersion, toVersion);
     }
 
     $fromVersion.set($spicyLyricsVersion.get());
-
-    {
-      const div = document.createElement("div");
-      div.classList.add("sltoaster");
-      const reactRoot = ReactDOM.createRoot(div);
-
-      reactRoot.render(
-        <SLToaster />
-      )
-
-      document.body.appendChild(div);
-    }
 
     // Lets set out Dynamic Background (spicy-dynamic-bg) to the now playing bar
     let lastImgUrl: string | null;
@@ -514,6 +461,11 @@ async function main() {
     let nowPlayingBarMutationTimeout: ReturnType<typeof setTimeout> | null = null;
 
     const getNowPlayingBarElement = GetNPVElement;
+
+    // Fullscreen and Cinema View cover the sidebar; Popup Lyrics opens "fullscreen" in its
+    // own window and leaves it showing. fullscreen:exit fires after IsOpen clears and
+    // re-runs everything gated on this.
+    const sidebarCoveredByPage = () => Fullscreen.IsOpen && !IsPIP;
 
     const scheduleNowPlayingBarDynamicBackgroundApply = () => {
       if (nowPlayingBarMutationTimeout) {
@@ -548,6 +500,8 @@ async function main() {
     // info column holding both links, and the queue follows the sections list
     // after it (it's left out when the queue is empty).
     const syncNPVFlags = () => {
+      // Nothing to see under the page; reading scrollTop here forced a layout mid song change.
+      if (sidebarCoveredByPage()) return;
       const root = nowPlayingBarObservedRoot?.querySelector("[data-npv-root]");
       if (!root) return;
       const viewport = root.querySelector(":scope > [data-overlayscrollbars] [data-overlayscrollbars-viewport]");
@@ -738,7 +692,8 @@ async function main() {
       // Up front so the early returns below can't leave it stale after an aside swap.
       syncNPVDynamicBackgroundClass();
       if (!$showNpvDynamicBg.get()) return;
-      if (SpotifyPlayer.GetContentType() === "unknown" || SpotifyPlayer.IsDJ()) return;
+      // DJ voiceovers report "unknown" too, but their cover is painted (see rasterizeDJCover).
+      if (SpotifyPlayer.GetContentType() === "unknown" && !SpotifyPlayer.IsDJ()) return;
       if (!coverUrl) return;
       const nowPlayingBar = getNowPlayingBarElement();
       const topContainer = getTopContainerElement();
@@ -749,7 +704,7 @@ async function main() {
       const npvIsInert = Boolean(nowPlayingBar?.closest('[inert], [hidden], [aria-hidden="true"]'));
 
       try {
-        if (!nowPlayingBar || cinemaViewExists || npvIsInert) {
+        if (!nowPlayingBar || cinemaViewExists || npvIsInert || sidebarCoveredByPage()) {
           lastImgUrl = null;
           CleanupNowBarDynamicBgLets();
           return;
@@ -802,8 +757,11 @@ async function main() {
     });
 
     let songChangeSeen = false;
+    // The cover the last background apply was asked for (see the cover poll below).
+    let lastBackgroundCover = "";
     async function onSongChange(event: any) {
       songChangeSeen = true;
+      lastBackgroundCover = SpotifyPlayer.GetCover("large") ?? "";
       playbackLogger.debug("Song change pipeline");
       const contentType = SpotifyPlayer.GetContentType();
       playbackLogger.debug("Detected content type", contentType);
@@ -848,6 +806,24 @@ async function main() {
       }
     }
     Global.Event.listen("playback:songchange", onSongChange);
+
+    // At a song change the player can still report a cover that isn't the new track's,
+    // and nothing fires when the right one arrives, so the background stayed on the
+    // wrong art. Repaint whenever the reported cover differs from the one last applied;
+    // an apply for the cover already shown returns at once.
+    {
+      lastBackgroundCover = SpotifyPlayer.GetCover("large") ?? "";
+      new IntervalManager(0.5, () => {
+        const cover = SpotifyPlayer.GetCover("large") ?? "";
+        if (cover === lastBackgroundCover) return;
+        lastBackgroundCover = cover;
+        void scheduleNowPlayingBarDynamicBackgroundApply();
+        const contentBox = PageContainer?.querySelector<HTMLElement>(".ContentBox");
+        if (!contentBox) return;
+        if (getBackgroundStyle() === "color" && !isExperimentEnabled("refinedBackground")) return;
+        void ApplyDynamicBackground(contentBox, PAGE_BACKGROUND_KEY);
+      }).Start();
+    }
 
     // Spotify can restore the track before the songchange relay is attached and never send one for
     // it, which leaves a page opened at boot on the placeholder cover with no lyrics.
@@ -1042,7 +1018,7 @@ async function main() {
               }
             );
           } catch (err) {
-            console.error("Spicy Lyrics: couldn't listen for volume changes", err);
+            playbackLogger.error("Couldn't listen for volume changes", err);
           }
         }
       );

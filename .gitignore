@@ -195,3 +195,5 @@ docs/
 web/server/compose.override.yaml
 web/server/compose.override.yml
 docker-compose.override.yml
+
+perf/
